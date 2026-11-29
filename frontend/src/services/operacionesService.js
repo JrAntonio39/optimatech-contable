@@ -15,6 +15,7 @@ export const operacionesService = {
   darDeBajaProveedor: id => api.del(`/api/proveedores/${id}`),
   activarProveedor: id => api.post(`/api/proveedores/${id}/activar`, {}),
   compras: () => api.get('/api/compras'),
+  compra: id => api.get(`/api/compras/${id}`),
   crearCompra: data => api.post('/api/compras', data),
   enviarCompra: id => api.post(`/api/compras/${id}/enviar`),
   empleados: () => api.get('/api/empleados'),

@@ -20,8 +20,11 @@ export const cuentasService = {
   /** Detalle de una cuenta + sus hijas. Ej: '1.1.1' */
   detalle: codigo => api.get(`/api/cuentas/${encodeURIComponent(codigo)}`),
 
-  /** Crea una subcuenta; el backend genera el código desde la cuenta padre. */
+  /** Crea una cuenta raíz estándar o una subcuenta con código generado por el backend. */
   crear: data => api.post('/api/cuentas', data),
+
+  /** Actualiza nombre, naturaleza y manual descriptivo sin alterar el código o jerarquía. */
+  actualizar: (codigo, data) => api.put(`/api/cuentas/${encodeURIComponent(codigo)}`, data),
 
   /** Elimina una cuenta solo si no tiene subcuentas ni referencias. */
   eliminar: codigo => api.del(`/api/cuentas/${encodeURIComponent(codigo)}`)

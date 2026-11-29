@@ -1,16 +1,23 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="periodoActual" flat icon="arrow_back" label="Períodos" class="q-mr-sm" @click="volverPeriodos" />
       <div>
         <div class="text-h5">Proyectos y rentabilidad</div>
         <div class="text-caption text-grey-7">Relaciona ventas, compras y planilla con cada trabajo de OptimaTech.</div>
       </div>
       <q-space />
-      <q-btn v-if="auth.tienePermiso('proyectos.rentabilidad')" flat color="primary" icon="assessment" label="Reporte consolidado" :loading="cargandoReporte" @click="abrirReporte" />
-      <q-btn flat color="secondary" icon="refresh" label="Actualizar" :loading="cargando" @click="cargarProyectos" />
-      <q-btn v-if="auth.tienePermiso('proyectos.crear')" class="q-ml-sm" color="primary" icon="add" label="Nuevo proyecto" @click="abrirNuevo" />
+      <q-btn v-if="periodoActual" flat icon="table_view" label="Excel" @click="exportarExcelListado" />
+      <q-btn v-if="periodoActual" flat icon="picture_as_pdf" label="PDF" @click="exportarPdfListado" />
+      <q-btn v-if="periodoActual && auth.tienePermiso('proyectos.rentabilidad')" flat color="primary" icon="assessment" label="Reporte consolidado" :loading="cargandoReporte" @click="abrirReporte" />
+      <q-btn v-if="periodoActual" flat color="secondary" icon="refresh" label="Actualizar" :loading="cargando" @click="cargarProyectos" />
+      <q-btn v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('proyectos.crear')" class="q-ml-sm" color="primary" icon="add" label="Nuevo proyecto" @click="abrirNuevo" />
     </div>
 
+    <q-banner v-if="error && !periodoActual" class="bg-red-1 text-red q-mb-md" rounded>{{ error }}</q-banner>
+    <PeriodoSelector v-if="!periodoActual" :periodos="periodos" @select="seleccionarPeriodo" />
+    <template v-else>
+    <div class="text-caption text-grey-7 q-mb-sm">Proyectos con fechas que coinciden con {{ periodoActual.anio }}. La rentabilidad del detalle se muestra acumulada durante toda la vida del proyecto.</div>
     <q-banner v-if="error" class="bg-red-1 text-red q-mb-md" rounded>{{ error }}</q-banner>
     <q-banner v-if="mensaje" class="bg-blue-1 text-blue-10 q-mb-md" rounded>{{ mensaje }}</q-banner>
     <q-banner class="bg-blue-1 text-blue-10 q-mb-md" rounded>
@@ -18,7 +25,7 @@
     </q-banner>
 
     <q-card class="opti-card">
-      <q-table :rows="proyectos" :columns="columnas" row-key="id" :loading="cargando" :filter="filtro" :pagination="{ rowsPerPage: 10 }" no-data-label="No hay proyectos registrados">
+      <q-table :rows="proyectosDelPeriodo" :columns="columnas" row-key="id" :loading="cargando" :filter="filtro" :pagination="{ rowsPerPage: 10 }" no-data-label="No hay proyectos que coincidan con este período">
         <template #top-right>
           <q-input v-model="filtro" dense outlined debounce="250" placeholder="Buscar proyecto" clearable>
             <template #prepend><q-icon name="search" /></template>
@@ -37,7 +44,7 @@
         <template #body-cell-acciones="p">
           <q-td :props="p" class="text-right">
             <q-btn flat dense color="secondary" icon="analytics" label="Ver proyecto" @click="abrirDetalle(p.row)" />
-            <q-btn v-if="auth.tienePermiso('proyectos.editar')" flat dense color="primary" icon="edit" label="Editar" @click="abrirEdicion(p.row)" />
+            <q-btn v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('proyectos.editar')" flat dense color="primary" icon="edit" label="Editar" @click="abrirEdicion(p.row)" />
           </q-td>
         </template>
       </q-table>
@@ -111,7 +118,7 @@
                 <div><div class="text-h6">Presupuesto y resultado real</div><div class="text-caption text-grey-7">La variación es real asignado menos estimado; en costos, un valor positivo indica exceso sobre el presupuesto.</div></div>
                 <q-space />
                 <div v-if="rentabilidad.presupuesto_completo" class="text-right"><div class="text-caption text-grey-7">Margen estimado</div><div class="text-subtitle1">{{ dinero(rentabilidad.margen_estimado) }} · {{ Number(rentabilidad.margen_estimado_porcentaje).toFixed(2) }}%</div></div>
-                <q-btn v-if="auth.tienePermiso('proyectos.editar')" flat dense color="primary" icon="edit" label="Editar presupuesto" class="q-ml-md" @click="abrirEdicion(proyectoActual)" />
+                <q-btn v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('proyectos.editar')" flat dense color="primary" icon="edit" label="Editar presupuesto" class="q-ml-md" @click="abrirEdicion(proyectoActual)" />
               </q-card-section>
               <q-table :rows="rentabilidad.comparativo" :columns="columnasComparativo" row-key="categoria" :pagination="{ rowsPerPage: 0 }" hide-bottom>
                 <template #body-cell-estimado="p"><q-td :props="p" class="text-right">{{ p.value == null ? 'Sin estimar' : dinero(p.value) }}</q-td></template>
@@ -128,7 +135,7 @@
             </q-banner>
             <div class="row items-center q-mb-sm">
               <div class="text-h6">Movimientos asignados</div><q-space />
-              <q-btn v-if="puedeAsignarAlguna && proyectoActual.estado === 'ABIERTO'" color="primary" icon="add" label="Asignar ingreso o costo" @click="abrirAsignacion" />
+              <q-btn v-if="periodoActual?.estado === 'ABIERTO' && puedeAsignarAlguna && proyectoActual.estado === 'ABIERTO'" color="primary" icon="add" label="Asignar ingreso o costo" @click="abrirAsignacion" />
             </div>
             <q-table :rows="asignacionesVisibles" :columns="columnasAsignaciones" row-key="id" :pagination="{ rowsPerPage: 10 }" no-data-label="Aún no hay ingresos o costos asignados">
               <template #body-cell-documento="p">
@@ -143,20 +150,20 @@
               <template #body-cell-monto="p"><q-td :props="p" class="text-right">{{ dinero(p.value) }}</q-td></template>
               <template #body-cell-acciones="p">
                 <q-td :props="p" class="text-right">
-                  <q-btn v-if="puedeQuitar(p.row) && proyectoActual.estado === 'ABIERTO'" flat dense color="negative" icon="delete_outline" label="Quitar" @click="confirmarQuitar(p.row)" />
+                  <q-btn v-if="periodoActual?.estado === 'ABIERTO' && puedeQuitar(p.row) && proyectoActual.estado === 'ABIERTO'" flat dense color="negative" icon="delete_outline" label="Quitar" @click="confirmarQuitar(p.row)" />
                 </q-td>
               </template>
             </q-table>
             <div class="row items-center q-mt-lg q-mb-sm">
               <div class="text-h6">Registro de horas</div><q-space />
-              <q-btn v-if="auth.tienePermiso('proyectos.asignar_planilla') && proyectoActual.estado === 'ABIERTO'" color="primary" icon="schedule" label="Registrar horas" :disable="!empleados.length" @click="abrirRegistroHoras" />
+              <q-btn v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('proyectos.asignar_planilla') && proyectoActual.estado === 'ABIERTO'" color="primary" icon="schedule" label="Registrar horas" :disable="!empleados.length" @click="abrirRegistroHoras" />
             </div>
             <q-banner v-if="errorHoras" class="bg-red-1 text-red q-mb-sm" rounded>{{ errorHoras }}</q-banner>
             <q-table :rows="horasProyecto" :columns="columnasHoras" row-key="id" :loading="cargandoHoras" :pagination="{ rowsPerPage: 10 }" no-data-label="Aún no hay horas registradas">
               <template #body-cell-fecha="p"><q-td :props="p">{{ fechaLabel(p.value) }}</q-td></template>
               <template #body-cell-horas="p"><q-td :props="p" class="text-right">{{ Number(p.value).toFixed(2) }}</q-td></template>
               <template #body-cell-costo="p"><q-td :props="p" class="text-right">{{ p.value == null ? 'Pendiente de planilla vigente' : dinero(p.value) }}</q-td></template>
-              <template #body-cell-acciones-horas="p"><q-td :props="p" class="text-right"><q-btn v-if="auth.tienePermiso('proyectos.asignar_planilla') && proyectoActual.estado === 'ABIERTO'" flat dense color="negative" icon="delete_outline" label="Quitar" @click="confirmarQuitarHoras(p.row)" /></q-td></template>
+              <template #body-cell-acciones-horas="p"><q-td :props="p" class="text-right"><q-btn v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('proyectos.asignar_planilla') && proyectoActual.estado === 'ABIERTO'" flat dense color="negative" icon="delete_outline" label="Quitar" @click="confirmarQuitarHoras(p.row)" /></q-td></template>
             </q-table>
           </template>
         </q-card-section>
@@ -222,6 +229,7 @@
         </q-table>
       </q-card>
     </q-dialog>
+    </template>
   </q-page>
 </template>
 
@@ -231,12 +239,27 @@ import { useQuasar } from 'quasar'
 import { useAuthStore } from '@/stores/auth.js'
 import { api } from '@/services/api.js'
 import { proyectosService } from '@/services/operacionesService.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
 
 const $q = useQuasar()
 const auth = useAuthStore()
 const proyectos = ref([])
-const clientes = ref([])
+const periodos = ref([])
+const filtroPeriodo = ref(null)
 const filtro = ref('')
+const periodoActual = computed(() => periodos.value.find(period => Number(period.id) === Number(filtroPeriodo.value)) || null)
+const proyectosDelPeriodo = computed(() => {
+  const start = String(periodoActual.value?.fecha_inicio || '')
+  const end = String(periodoActual.value?.fecha_fin || '')
+  return proyectos.value.filter(project => {
+    const projectStart = String(project.fecha_inicio || '')
+    const projectEnd = String(project.fecha_fin || '')
+    return (!projectStart || projectStart <= end) && (!projectEnd || projectEnd >= start)
+  })
+})
+const proyectosFiltrados = computed(() => { const term=filtro.value.trim().toLocaleLowerCase(); return term ? proyectosDelPeriodo.value.filter(row => JSON.stringify(row).toLocaleLowerCase().includes(term)) : proyectosDelPeriodo.value })
+const clientes = ref([])
 const cargando = ref(false)
 const guardandoProyecto = ref(false)
 const dialogProyecto = ref(false)
@@ -300,6 +323,20 @@ const columnas = [
   { name: 'estado', label: 'Estado', field: 'estado', align: 'center' },
   { name: 'acciones', label: 'Acciones', field: 'id', align: 'right' }
 ]
+const columnasListadoExportacion = [
+  { label: 'Código', field: 'codigo' }, { label: 'Proyecto', field: 'nombre' },
+  { label: 'Cliente', field: 'cliente' }, { label: 'Tipo', value: row => tipoLabel(row.tipo) },
+  { label: 'Descripción', field: 'descripcion' }, { label: 'Fecha de inicio', value: row => String(row.fecha_inicio || '').slice(0, 10) },
+  { label: 'Fecha de fin', value: row => String(row.fecha_fin || '').slice(0, 10) },
+  ...(auth.tienePermiso('proyectos.rentabilidad') ? [
+    { label: 'Ingreso estimado', field: 'ingreso_estimado' }, { label: 'Costo directo estimado', field: 'costo_directo_estimado' },
+    { label: 'Mano de obra estimada', field: 'mano_obra_estimada' }, { label: 'Costo indirecto estimado', field: 'costo_indirecto_estimado' }
+  ] : []),
+  { label: 'Estado', value: row => estadoLabel(row.estado) }
+]
+const filtrosProyecto = () => [`Ejercicio: ${periodoActual.value?.anio || ''}`, `Fechas: ${periodoActual.value?.fecha_inicio || ''} – ${periodoActual.value?.fecha_fin || ''}`, `Búsqueda: ${filtro.value || 'Sin filtro'}`]
+function exportarExcelListado() { descargarExcel(`proyectos-${periodoActual.value?.anio || ''}`, columnasListadoExportacion, proyectosFiltrados.value, filtrosProyecto()) }
+function exportarPdfListado() { imprimirReporte({ titulo: 'Proyectos', subtitulo: `${proyectosFiltrados.value.length} proyecto(s)`, filtros: filtrosProyecto(), columnas: columnasListadoExportacion, filas: proyectosFiltrados.value }) }
 const columnasAsignaciones = [
   { name: 'documento', label: 'Documento', field: 'documento', align: 'left' },
   { name: 'fuente_tipo', label: 'Origen', field: 'fuente_tipo' },
@@ -348,6 +385,8 @@ const montoFuenteDisponible = computed(() => asignacion.value.fuente_tipo === 'P
   : Number(fuenteSeleccionada.value?.monto_disponible || 0))
 const asignacionesVisibles = computed(() => rentabilidad.value?.asignaciones || asignaciones.value)
 const asignacionesNoVigentes = computed(() => asignacionesVisibles.value.filter(row => row.fuente_vigente === false))
+function seleccionarPeriodo(periodo) { filtroPeriodo.value = Number(periodo.id) }
+function volverPeriodos() { filtroPeriodo.value = null; dialogProyecto.value = false; dialogDetalle.value = false; dialogAsignacion.value = false; dialogHoras.value = false; dialogReporte.value = false }
 
 function permisoFuente(type) {
   const permission = { FACTURA: 'proyectos.asignar_ingresos', COMPRA: 'proyectos.asignar_compras', PLANILLA: 'proyectos.asignar_planilla' }[type]
@@ -383,7 +422,8 @@ async function cargarReporte() {
   errorReporte.value = ''
   try {
     const result = await proyectosService.reporteRentabilidad()
-    reporteRows.value = result.proyectos || []
+    const idsVisibles = new Set(proyectosDelPeriodo.value.map(project => Number(project.id)))
+    reporteRows.value = (result.proyectos || []).filter(project => idsVisibles.has(Number(project.id)))
   } catch (err) { errorReporte.value = err.message }
   finally { cargandoReporte.value = false }
 }
@@ -618,5 +658,8 @@ function confirmarQuitar(row) {
     })
 }
 
-onMounted(() => { cargarProyectos(); cargarEmpleados() })
+onMounted(() => {
+  api.get('/api/periodos').then(result => { periodos.value = (result.periodos || []).map(period => ({ ...period, anio: String(period.anio) })) }).catch(err => { error.value = err.message })
+  cargarProyectos(); cargarEmpleados()
+})
 </script>

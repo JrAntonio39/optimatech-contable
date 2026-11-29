@@ -49,8 +49,8 @@ export const MENU_SECTIONS = [
         permiso: 'reportes.ver'
       },
       {
-        label: 'Balanza de Comprobación',
-        caption: 'Sumas y saldos',
+        label: 'Balanzas de comprobación',
+        caption: 'Comprobación y comprobación ajustada',
         icon: 'balance',
         to: '/balanza',
         permiso: 'reportes.ver'

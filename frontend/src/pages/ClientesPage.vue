@@ -6,6 +6,8 @@
         <div class="text-caption text-grey-7">Contactos, datos fiscales y cuenta por cobrar</div>
       </div>
       <q-space />
+      <q-btn flat icon="table_view" label="Excel" @click="exportarExcel" />
+      <q-btn flat icon="picture_as_pdf" label="PDF" @click="exportarPdf" />
       <q-btn v-if="auth.tienePermiso('facturas.crear')" color="primary" icon="person_add" label="Nuevo cliente" @click="abrirNuevo" />
     </div>
 
@@ -67,6 +69,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useAuthStore } from '@/stores/auth.js'
 import { api } from '@/services/api.js'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
 
 const $q = useQuasar()
 const auth = useAuthStore()
@@ -94,6 +97,7 @@ const opcionesEstado = [
   { label: 'Todos', value: 'TODOS' }
 ]
 const clientesVisibles = computed(() => filtroEstado.value === 'TODOS' ? clientes.value : clientes.value.filter(customer => customer.estado === filtroEstado.value))
+const clientesFiltrados = computed(() => { const term=filtro.value.trim().toLocaleLowerCase(); return term ? clientesVisibles.value.filter(row => JSON.stringify(row).toLocaleLowerCase().includes(term)) : clientesVisibles.value })
 const columns = [
   { name: 'codigo', label: 'Código', field: 'codigo', align: 'left', sortable: true },
   { name: 'nombre', label: 'Nombre / razón social', field: 'nombre', align: 'left', sortable: true },
@@ -106,6 +110,13 @@ const columns = [
   { name: 'estado', label: 'Estado', field: 'estado' },
   { name: 'acciones', label: 'Acciones', field: 'id', align: 'right' }
 ]
+const columnasExportables = [
+  ...columns.filter(column => column.name !== 'acciones'),
+  { label: 'Dirección', field: 'direccion' }, { label: 'Correo', field: 'email' },
+  { label: 'Cuenta por cobrar', field: 'cuenta_codigo' }
+]
+function exportarExcel() { descargarExcel('clientes', columnasExportables, clientesFiltrados.value, [`Estado: ${filtroEstado.value}`, `Búsqueda: ${filtro.value || 'Sin filtro'}`]) }
+function exportarPdf() { imprimirReporte({ titulo: 'Clientes', subtitulo: `${clientesFiltrados.value.length} registro(s)`, filtros: [`Estado: ${filtroEstado.value}`, `Búsqueda: ${filtro.value || 'Sin filtro'}`], columnas: columnasExportables, filas: clientesFiltrados.value }) }
 
 async function cargar() {
   cargando.value = true

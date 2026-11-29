@@ -1,32 +1,23 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="filtroPeriodo" flat icon="arrow_back" label="Períodos" @click="volverPeriodos" class="q-mr-sm" />
       <div class="text-h5">Libro Mayor</div>
       <q-badge color="primary" class="q-ml-sm">{{ total }} cuenta(s)</q-badge>
       <q-space />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="table_view" label="CSV" @click="exportar" />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="imprimirPdf" />
+      <q-btn v-if="filtroPeriodo && auth.tienePermiso('reportes.crear')" flat icon="table_view" label="Excel" @click="exportar" />
+      <q-btn v-if="filtroPeriodo && auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="exportarPdf" />
     </div>
 
     <q-banner v-if="error" class="bg-red-1 text-red q-mb-md" rounded>
       {{ error }}
     </q-banner>
 
+    <PeriodoSelector v-if="!filtroPeriodo" :periodos="periodos" @select="seleccionarPeriodo" />
+    <template v-else>
     <div class="row q-col-gutter-md q-mb-md">
       <div class="col-12 col-md-4">
-        <q-select
-          v-model="filtroPeriodo"
-          :options="periodos"
-          option-value="id"
-          option-label="anio"
-          label="Periodo"
-          outlined
-          dense
-          emit-value
-          map-options
-          clearable
-          @update:model-value="recargarTodo"
-        />
+        <MesReporteSelector v-model="filtroMes" :meses="periodoSeleccionado?.meses || []" @update:model-value="recargarTodo" />
       </div>
       <div class="col-12 col-md-8">
         <q-input
@@ -136,15 +127,18 @@
         </q-tr>
       </template>
     </q-table>
+    </template>
   </q-page>
 </template>
 
 <script setup>
 import { useAuthStore } from '@/stores/auth.js'
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { reportesService } from '@/services/reportesService.js'
 import { asientosService } from '@/services/asientosService.js'
-import { descargarCsv, imprimirPdf } from '@/utils/exportacion.js'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
+import MesReporteSelector from '@/components/MesReporteSelector.vue'
 
 const auth = useAuthStore()
 const cuentas = ref([])
@@ -154,6 +148,9 @@ const cargandoDetalles = ref({})
 const cargandoMas = ref({})
 const periodos = ref([])
 const filtroPeriodo = ref(null)
+const filtroMes = ref(null)
+const periodoSeleccionado = computed(() => periodos.value.find(p => p.id === filtroPeriodo.value) || null)
+const nombresMeses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
 const busqueda = ref('')
 const total = ref(0)
 const cargando = ref(false)
@@ -200,12 +197,43 @@ const columnas = [
 
 const fmt = value => Number(value || 0).toFixed(2)
 
-function exportar() {
-  descargarCsv(
-    'libro-mayor',
-    columnas.filter(col => col.name !== 'expand'),
-    cuentas.value
-  )
+const columnasDetalleExportacion = [
+  { label: 'Código', field: 'codigo' }, { label: 'Cuenta', field: 'cuenta' },
+  { label: 'Fecha', field: 'fecha' }, { label: 'Folio', field: 'folio' },
+  { label: 'Concepto', field: 'concepto' }, { label: 'Tipo', field: 'tipo' },
+  { label: 'Debe', field: 'debe' }, { label: 'Haber', field: 'haber' },
+  { label: 'Saldo acumulado', field: 'saldo_acumulado' }, { label: 'Detalle', field: 'descripcion' }
+]
+function filtrosMayor() {
+  const mes = filtroMes.value ? nombresMeses[Number(filtroMes.value) - 1] : 'Ejercicio completo'
+  return [`Ejercicio: ${periodoSeleccionado.value?.anio || ''}`, `Corte: ${mes}`, `Cuenta: ${busqueda.value || 'Todas'}`]
+}
+async function movimientosCompletos() {
+  const all = []
+  for (const cuenta of cuentas.value) {
+    let offset = 0
+    let totalMovimientos = 0
+    do {
+      const pagina = await reportesService.mayorCuenta(cuenta.codigo, filtroPeriodo.value, 100, offset, filtroMes.value)
+      totalMovimientos = Number(pagina.total_movimientos || 0)
+      for (const mov of pagina.movimientos || []) all.push({
+        codigo: cuenta.codigo, cuenta: cuenta.nombre, fecha: String(mov.fecha || '').slice(0, 10), folio: mov.folio,
+        concepto: mov.concepto, tipo: mov.tipo, debe: Number(mov.debe || 0), haber: Number(mov.haber || 0),
+        saldo_acumulado: Number(mov.saldo_acumulado || 0), descripcion: mov.descripcion || ''
+      })
+      if (!pagina.movimientos?.length) break
+      offset += (pagina.movimientos || []).length
+    } while (offset < totalMovimientos)
+  }
+  return all
+}
+async function exportar() {
+  try { await cargarResumen(); descargarExcel(`libro-mayor-${periodoSeleccionado.value?.anio || ''}`, columnasDetalleExportacion, await movimientosCompletos(), filtrosMayor()) }
+  catch (e) { error.value = `No se pudo preparar el Excel del mayor. (${e.message})` }
+}
+async function exportarPdf() {
+  try { await cargarResumen(); imprimirReporte({ titulo: 'Libro Mayor', subtitulo: 'Movimientos completos por cuenta, con saldo acumulado', filtros: filtrosMayor(), columnas: columnasDetalleExportacion, filas: await movimientosCompletos() }) }
+  catch (e) { error.value = `No se pudo preparar el PDF del mayor. (${e.message})` }
 }
 
 async function alternarCuenta(codigo) {
@@ -221,7 +249,8 @@ async function alternarCuenta(codigo) {
       codigo,
       filtroPeriodo.value || undefined,
       50,
-      0
+      0,
+      filtroMes.value
     )
     detalles.value = { ...detalles.value, [codigo]: detalle }
   } catch (e) {
@@ -240,7 +269,8 @@ async function cargarMas(codigo) {
       codigo,
       filtroPeriodo.value || undefined,
       50,
-      detalleActual.movimientos.length
+      detalleActual.movimientos.length,
+      filtroMes.value
     )
     detalles.value = {
       ...detalles.value,
@@ -257,11 +287,13 @@ async function cargarMas(codigo) {
 }
 
 async function cargarResumen() {
+  if (!filtroPeriodo.value) return
   cargando.value = true
   error.value = ''
   try {
     const params = {}
     if (filtroPeriodo.value) params.periodo_id = filtroPeriodo.value
+    if (filtroMes.value) params.mes = filtroMes.value
     if (busqueda.value) params.q = busqueda.value
     const res = await reportesService.libroMayor(params)
     cuentas.value = res.cuentas
@@ -288,6 +320,18 @@ onMounted(async () => {
   } catch (e) {
     error.value = e.message
   }
-  await cargarResumen()
 })
+
+function seleccionarPeriodo(periodo) {
+  filtroPeriodo.value = periodo.id
+  filtroMes.value = null
+  recargarTodo()
+}
+
+function volverPeriodos() {
+  filtroPeriodo.value = null
+  filtroMes.value = null
+  cuentas.value = []
+  total.value = 0
+}
 </script>

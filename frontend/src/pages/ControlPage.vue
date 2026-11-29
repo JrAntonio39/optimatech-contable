@@ -131,6 +131,14 @@
             </q-td>
             <q-td auto-width>
               <q-btn
+                dense
+                flat
+                color="primary"
+                icon="calendar_month"
+                label="Meses"
+                @click="verMeses(props.row)"
+              />
+              <q-btn
                 v-if="
                   props.row.estado === 'ABIERTO' &&
                   auth.tienePermiso('periodos.cerrar')
@@ -140,8 +148,11 @@
                 outline
                 icon="lock"
                 label="Cerrar"
+                :disable="!props.row.meses?.length || props.row.meses.some(m => m.estado === 'ABIERTO')"
                 @click="cerrarPeriodo(props.row)"
-              />
+              >
+                <q-tooltip>Primero cierra todos los meses del ejercicio</q-tooltip>
+              </q-btn>
               <q-btn
                 v-else-if="
                   props.row.estado === 'CERRADO' &&
@@ -159,6 +170,46 @@
         </template>
       </q-table>
 
+      <q-card v-if="periodoMesesSeleccionado" flat bordered class="q-mt-md">
+        <q-card-section class="row items-center">
+          <div>
+            <div class="text-subtitle1">Cierres mensuales · {{ periodoMesesSeleccionado.anio }}</div>
+            <div class="text-caption text-grey-7">Cerrar un mes bloquea sus movimientos; el resto del ejercicio permanece abierto.</div>
+          </div>
+          <q-space />
+          <q-btn flat icon="arrow_back" label="Volver a períodos" @click="periodoMesesSeleccionado = null" />
+        </q-card-section>
+        <q-banner v-if="!periodoMesesSeleccionado.meses?.length" class="bg-orange-1 text-orange-10 q-mx-md q-mb-md" rounded>
+          No hay meses preparados para este ejercicio. Ejecuta la migración db/020_subperiodos_mensuales.sql en Supabase.
+        </q-banner>
+        <q-list v-else separator>
+          <q-item v-for="mes in periodoMesesSeleccionado.meses" :key="mes.id">
+            <q-item-section avatar>
+              <q-icon name="event" color="primary" />
+            </q-item-section>
+            <q-item-section>
+              <q-item-label>{{ nombreMes(mes.mes) }} {{ periodoMesesSeleccionado.anio }}</q-item-label>
+              <q-item-label caption>{{ mes.fecha_inicio }} al {{ mes.fecha_fin }}</q-item-label>
+            </q-item-section>
+            <q-item-section side>
+              <div class="row items-center q-gutter-sm">
+                <q-badge :color="mes.estado === 'CERRADO' ? 'negative' : 'positive'">{{ mes.estado }}</q-badge>
+                <q-btn
+                  v-if="auth.tienePermiso('periodos.cerrar') && mes.estado === 'ABIERTO' && periodoMesesSeleccionado.estado === 'ABIERTO'"
+                  dense outline color="negative" icon="lock" label="Cerrar mes"
+                  :loading="guardandoMes === mes.mes" @click="cerrarMes(mes)"
+                />
+                <q-btn
+                  v-else-if="auth.tienePermiso('periodos.cerrar') && mes.estado === 'CERRADO' && periodoMesesSeleccionado.estado === 'ABIERTO'"
+                  dense outline color="primary" icon="lock_open" label="Reabrir mes"
+                  :loading="guardandoMes === mes.mes" @click="abrirMes(mes)"
+                />
+              </div>
+            </q-item-section>
+          </q-item>
+        </q-list>
+      </q-card>
+
       <div v-if="auth.tienePermiso('sucursales.ver')" class="text-subtitle1 q-mt-lg q-mb-sm">Sucursales</div>
       <q-table
         v-if="auth.tienePermiso('sucursales.ver')"
@@ -171,6 +222,44 @@
 
     <!-- ================= HISTORIAL ================= -->
     <template v-else>
+      <template v-if="!periodoAuditoriaSeleccionado">
+        <div class="text-subtitle1 q-mb-sm">Selecciona el período contable</div>
+        <div v-if="cargando" class="row justify-center q-pa-lg">
+          <q-spinner color="primary" size="32px" />
+        </div>
+        <q-banner v-else-if="!periodosAuditoria.length" class="bg-grey-2 text-grey-8" rounded>
+          No hay períodos contables registrados.
+        </q-banner>
+        <div v-else class="row q-col-gutter-md">
+          <div v-for="periodo in periodosAuditoria" :key="periodo.id" class="col-12 col-sm-6 col-md-4">
+            <q-card flat bordered class="cursor-pointer" @click="seleccionarPeriodoAuditoria(periodo)">
+              <q-card-section class="row items-center no-wrap">
+                <div class="col">
+                  <div class="text-h6">Período {{ periodo.anio }}</div>
+                  <div class="text-caption text-grey-7">{{ periodo.fecha_inicio }} — {{ periodo.fecha_fin }}</div>
+                  <div class="q-mt-sm row items-center q-gutter-sm">
+                    <q-badge :color="periodo.estado === 'CERRADO' ? 'negative' : 'positive'">{{ periodo.estado }}</q-badge>
+                    <span class="text-caption">{{ periodo.total_registros }} registros</span>
+                  </div>
+                </div>
+                <q-icon name="chevron_right" color="primary" size="sm" />
+              </q-card-section>
+              <q-card-actions align="right">
+                <q-btn flat color="primary" icon="history" label="Ver historial" @click.stop="seleccionarPeriodoAuditoria(periodo)" />
+              </q-card-actions>
+            </q-card>
+          </div>
+        </div>
+      </template>
+
+      <template v-else>
+      <div class="row items-center q-mb-md">
+        <q-btn flat icon="arrow_back" label="Períodos" @click="volverAListaAuditoria" />
+        <div class="q-ml-md">
+          <div class="text-h6">Historial · Período {{ periodoAuditoriaSeleccionado.anio }}</div>
+          <div class="text-caption text-grey-7">{{ periodoAuditoriaSeleccionado.fecha_inicio }} — {{ periodoAuditoriaSeleccionado.fecha_fin }}</div>
+        </div>
+      </div>
       <div class="row q-col-gutter-md q-mb-md">
         <div class="col-12 col-md-3">
           <q-select
@@ -246,6 +335,7 @@
           </q-tr>
         </template>
       </q-table>
+      </template>
     </template>
 
     <!-- ============ DIÁLOGO RECHAZAR PENDIENTE ============ -->
@@ -348,8 +438,12 @@ const ok = ref('')
 
 const pendientes = ref([])
 const periodos = ref([])
+const periodoMesesSeleccionado = ref(null)
+const guardandoMes = ref(null)
 const sucursales = ref([])
 const auditoria = ref([])
+const periodosAuditoria = ref([])
+const periodoAuditoriaSeleccionado = ref(null)
 
 const dialogoRechazar = ref(false)
 const asientoRechazar = ref(null)
@@ -528,7 +622,12 @@ async function cargarPeriodos() {
   cargando.value = true
   try {
     const tareas = []
-    if (auth.tienePermiso('periodos.ver')) tareas.push(controlService.listarPeriodos().then(r => { periodos.value = r.periodos }))
+    if (auth.tienePermiso('periodos.ver')) tareas.push(controlService.listarPeriodos().then(r => {
+      periodos.value = r.periodos
+      if (periodoMesesSeleccionado.value) {
+        periodoMesesSeleccionado.value = r.periodos.find(p => p.id === periodoMesesSeleccionado.value.id) || null
+      }
+    }))
     if (auth.tienePermiso('sucursales.ver')) tareas.push(controlService.listarSucursales().then(r => { sucursales.value = r.sucursales }))
     await Promise.all(tareas)
   } catch (e) {
@@ -539,20 +638,58 @@ async function cargarPeriodos() {
 }
 
 async function cargarAuditoria() {
+  if (!periodoAuditoriaSeleccionado.value) return
   cargando.value = true
   try {
-    const res = await controlService.auditoria({
-      modulo: filtroModulo.value,
-      accion: filtroAccion.value,
-      desde: filtroDesde.value,
-      hasta: filtroHasta.value
-    })
-    auditoria.value = res.registros
+    const registros = []
+    let skip = 0
+    let total = 0
+    do {
+      const res = await controlService.auditoria({
+        periodo_id: periodoAuditoriaSeleccionado.value.id,
+        modulo: filtroModulo.value,
+        accion: filtroAccion.value,
+        desde: filtroDesde.value,
+        hasta: filtroHasta.value,
+        skip,
+        limit: 500
+      })
+      registros.push(...res.registros)
+      total = res.total
+      skip += res.registros.length
+    } while (skip < total && skip < 50000)
+    auditoria.value = registros
   } catch (e) {
     error.value = e.message
   } finally {
     cargando.value = false
   }
+}
+
+async function cargarPeriodosAuditoria() {
+  cargando.value = true
+  try {
+    const res = await controlService.listarPeriodosAuditoria()
+    periodosAuditoria.value = res.periodos
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    cargando.value = false
+  }
+}
+
+function seleccionarPeriodoAuditoria(periodo) {
+  periodoAuditoriaSeleccionado.value = periodo
+  filtroDesde.value = ''
+  filtroHasta.value = ''
+  auditoria.value = []
+  cargarAuditoria()
+}
+
+function volverAListaAuditoria() {
+  periodoAuditoriaSeleccionado.value = null
+  auditoria.value = []
+  cargarPeriodosAuditoria()
 }
 
 async function aprobar(asiento) {
@@ -613,6 +750,36 @@ async function abrirPeriodo(periodo) {
   }
 }
 
+function verMeses(periodo) {
+  periodoMesesSeleccionado.value = periodo
+}
+
+const nombresMeses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
+function nombreMes(numero) {
+  return nombresMeses[Number(numero) - 1] || `Mes ${numero}`
+}
+
+async function cambiarEstadoMes(mes, accion) {
+  const periodo = periodoMesesSeleccionado.value
+  if (!periodo || guardandoMes.value !== null) return
+  guardandoMes.value = mes.mes
+  error.value = ''
+  ok.value = ''
+  try {
+    if (accion === 'cerrar') await controlService.cerrarMes(periodo.id, mes.mes)
+    else await controlService.abrirMes(periodo.id, mes.mes)
+    ok.value = `${nombreMes(mes.mes)} ${periodo.anio}: ${accion === 'cerrar' ? 'cerrado' : 'reabierto'}.`
+    await cargarPeriodos()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    guardandoMes.value = null
+  }
+}
+
+function cerrarMes(mes) { return cambiarEstadoMes(mes, 'cerrar') }
+function abrirMes(mes) { return cambiarEstadoMes(mes, 'abrir') }
+
 function abrirDialogoPeriodo() {
   const anio = new Date().getFullYear() + 1
   formPeriodo.value = {
@@ -647,7 +814,7 @@ async function crearPeriodo() {
 async function cargarTabActual() {
   if (tab.value === 'aprobaciones' && auth.tienePermiso('asientos.ver')) await cargarPendientes()
   if (tab.value === 'periodos') await cargarPeriodos()
-  if (tab.value === 'historial' && auth.tienePermiso('auditoria.ver')) await cargarAuditoria()
+  if (tab.value === 'historial' && auth.tienePermiso('auditoria.ver')) await cargarPeriodosAuditoria()
 }
 
 watch(tab, () => cargarTabActual())

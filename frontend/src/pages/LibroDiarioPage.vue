@@ -1,17 +1,18 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="periodoActual" flat icon="arrow_back" label="Períodos" @click="volverPeriodos" class="q-mr-sm" />
       <div class="text-h5">Libro Diario</div>
-      <q-badge color="primary" class="q-ml-sm">{{ total }} asiento(s)</q-badge>
+      <q-badge v-if="periodoActual" color="primary" class="q-ml-sm">{{ total }} asiento(s)</q-badge>
       <q-space />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="table_view" label="CSV" @click="exportar" />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="imprimirPdf" />
+      <q-btn v-if="periodoActual && auth.tienePermiso('reportes.crear')" flat icon="table_view" label="Excel" @click="exportar" />
+      <q-btn v-if="periodoActual && auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="exportarPdf" />
       <q-btn
-        v-if="auth.tienePermiso('asientos.crear')"
+        v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('asientos.crear')"
         color="primary"
         icon="add"
         label="Nuevo asiento"
-        @click="router.push('/transacciones')"
+        @click="router.push({ path: '/transacciones' })"
       />
     </div>
 
@@ -22,31 +23,13 @@
       {{ ok }}
     </q-banner>
 
-    <div class="q-mb-md">
-      <div class="text-subtitle2 q-mb-xs">Período contable</div>
-      <q-tabs
-        v-model="periodoPestana"
-        dense
-        align="left"
-        active-color="primary"
-        indicator-color="primary"
-        @update:model-value="cambiarPeriodo"
-      >
-        <q-tab name="todos" label="Todos" />
-        <q-tab
-          v-for="p in periodos"
-          :key="p.id"
-          :name="String(p.id)"
-          :label="`${p.anio} · ${p.estado}`"
-        />
-      </q-tabs>
-      <div v-if="periodoActual" class="text-caption text-grey-7 q-mt-xs">
-        Período {{ periodoActual.anio }}: {{ periodoActual.estado }}
-        <span v-if="periodoActual.estado === 'CERRADO'">· Solo consulta; no admite nuevos asientos.</span>
-      </div>
-    </div>
+    <PeriodoSelector v-if="!periodoActual" :periodos="periodos" @select="seleccionarPeriodo" />
+    <template v-else>
 
     <div class="row q-col-gutter-md q-mb-md">
+      <div class="col-12 col-md-3">
+        <MesReporteSelector v-model="filtroMes" :meses="periodoActual?.meses || []" @update:model-value="seleccionarMes" />
+      </div>
       <div class="col-12 col-md-3">
         <q-select
           v-model="filtroTipo"
@@ -81,7 +64,7 @@
           outlined
           dense
           clearable
-          @update:model-value="cambiarFiltro"
+          @update:model-value="cambiarFechaFiltro"
         />
       </div>
       <div class="col-12 col-md-3">
@@ -92,7 +75,7 @@
           outlined
           dense
           clearable
-          @update:model-value="cambiarFiltro"
+          @update:model-value="cambiarFechaFiltro"
         />
       </div>
       <div class="col-12 col-md-3">
@@ -166,7 +149,7 @@
               {{ col.value }}
             </q-badge>
             <q-btn
-              v-else-if="col.name === 'acciones' && props.row.estado === 'PENDIENTE' && auth.tienePermiso('asientos.eliminar')"
+              v-else-if="col.name === 'acciones' && periodoActual?.estado === 'ABIERTO' && mesAbierto(props.row.fecha) && props.row.estado === 'PENDIENTE' && auth.tienePermiso('asientos.eliminar')"
               dense
               flat
               round
@@ -179,7 +162,7 @@
               <q-tooltip>Eliminar asiento pendiente</q-tooltip>
             </q-btn>
             <q-btn
-              v-else-if="col.name === 'acciones' && props.row.estado === 'VIGENTE' && auth.tienePermiso('asientos.anular')"
+              v-else-if="col.name === 'acciones' && periodoActual?.estado === 'ABIERTO' && mesAbierto(props.row.fecha) && props.row.estado === 'VIGENTE' && auth.tienePermiso('asientos.anular')"
               dense
               flat
               color="negative"
@@ -256,15 +239,15 @@
         </q-card-section>
         <q-card-section class="q-gutter-md">
           <q-input v-model="motivoAnulacion" label="Motivo de la anulación" type="textarea" outlined autogrow />
-          <q-select v-model="formAnular.periodo_id" :options="periodosAbiertos" option-value="id" :option-label="p => String(p.anio)" emit-value map-options label="Período abierto para la reversión" outlined dense />
-          <q-input v-model="formAnular.fecha_reversion" type="date" label="Fecha de la reversión" outlined dense />
+          <q-input v-model="formAnular.fecha_reversion" type="date" label="Fecha de la reversión" hint="El ejercicio y el mes se asignan según esta fecha; deben estar abiertos." persistent-hint outlined dense />
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat label="Cancelar" v-close-popup />
-          <q-btn color="negative" label="Crear reversión y anular" :loading="anulando" :disable="motivoAnulacion.trim().length < 5 || !formAnular.periodo_id || !formAnular.fecha_reversion" @click="anularAsiento" />
+          <q-btn color="negative" label="Crear reversión y anular" :loading="anulando" :disable="motivoAnulacion.trim().length < 5 || !formAnular.fecha_reversion" @click="anularAsiento" />
         </q-card-actions>
       </q-card>
     </q-dialog>
+    </template>
   </q-page>
 </template>
 
@@ -272,9 +255,11 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
+import MesReporteSelector from '@/components/MesReporteSelector.vue'
 import { asientosService } from '@/services/asientosService.js'
 import { controlService } from '@/services/controlService.js'
-import { descargarCsv, imprimirPdf } from '@/utils/exportacion.js'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -293,18 +278,24 @@ const dialogoAnular = ref(false)
 const asientoAnular = ref(null)
 const motivoAnulacion = ref('')
 const anulando = ref(false)
-const formAnular = ref({ periodo_id: null, fecha_reversion: '' })
+const formAnular = ref({ fecha_reversion: '' })
 const filtroTipo = ref(null)
 const filtroPeriodo = ref(null)
-const periodoPestana = ref('todos')
+const filtroMes = ref(null)
 const filtroSucursal = ref(null)
 const filtroEstado = ref(null)
 const filtroDesde = ref('')
 const filtroHasta = ref('')
 const periodos = ref([])
 const sucursales = ref([])
-const periodoActual = computed(() => periodos.value.find(p => String(p.id) === periodoPestana.value) || null)
+const periodoActual = computed(() => periodos.value.find(p => p.id === filtroPeriodo.value) || null)
 const periodosAbiertos = computed(() => periodos.value.filter(p => p.estado === 'ABIERTO'))
+const nombresMeses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
+
+function mesAbierto(fecha) {
+  const mes = Number(String(fecha || '').slice(5, 7))
+  return periodoActual.value?.meses?.some(item => Number(item.mes) === mes && item.estado === 'ABIERTO') || false
+}
 
 const tipos = [
   { label: 'Todos', value: null },
@@ -397,6 +388,7 @@ async function alternar(props) {
 }
 
 async function cargar() {
+  if (!filtroPeriodo.value) return
   cargando.value = true
   error.value = ''
   try {
@@ -426,9 +418,41 @@ function cambiarPeriodo(valor) {
   cargar()
 }
 
+function seleccionarPeriodo(periodo) {
+  filtroPeriodo.value = periodo.id
+  filtroMes.value = null
+  filtroDesde.value = ''
+  filtroHasta.value = ''
+  asientoEnfocado.value = ''
+  cargar()
+}
+
+function seleccionarMes(mes) {
+  filtroMes.value = mes
+  const datosMes = periodoActual.value?.meses?.find(item => Number(item.mes) === mes)
+  filtroDesde.value = datosMes?.fecha_inicio || ''
+  filtroHasta.value = datosMes?.fecha_fin || ''
+  cambiarFiltro()
+}
+
+function volverPeriodos() {
+  filtroPeriodo.value = null
+  filtroMes.value = null
+  filtroDesde.value = ''
+  filtroHasta.value = ''
+  asientoEnfocado.value = ''
+  asientos.value = []
+  total.value = 0
+}
+
 function cambiarFiltro() {
   asientoEnfocado.value = ''
   cargar()
+}
+
+function cambiarFechaFiltro() {
+  filtroMes.value = null
+  cambiarFiltro()
 }
 
 function abrirEliminar(asiento) {
@@ -440,12 +464,7 @@ function abrirAnulacion(asiento) {
   asientoAnular.value = asiento
   motivoAnulacion.value = ''
   const hoy = new Date().toLocaleDateString('sv-SE')
-  const periodo = periodosAbiertos.value.find(p => hoy >= p.fecha_inicio && hoy <= p.fecha_fin)
-    || periodosAbiertos.value[0]
-  formAnular.value = {
-    periodo_id: periodo?.id || null,
-    fecha_reversion: periodo && (hoy < periodo.fecha_inicio || hoy > periodo.fecha_fin) ? periodo.fecha_inicio : hoy
-  }
+  formAnular.value = { fecha_reversion: hoy }
   dialogoAnular.value = true
 }
 
@@ -457,7 +476,6 @@ async function anularAsiento() {
   try {
     const result = await controlService.anular(asientoAnular.value.id, {
       motivo: motivoAnulacion.value.trim(),
-      periodo_id: formAnular.value.periodo_id,
       fecha_reversion: formAnular.value.fecha_reversion
     })
     ok.value = `Asiento ${asientoAnular.value.codigo} anulado. Se creó la reversión ${result?.reversion?.asiento?.codigo || ''}.`
@@ -491,12 +509,60 @@ async function eliminarAsiento() {
   }
 }
 
-function exportar() {
-  descargarCsv(
-    'libro-diario',
-    columnas.filter(c => !['expand', 'acciones'].includes(c.name)),
-    asientos.value
-  )
+const columnasExportacion = [
+  { label: 'Folio', field: 'codigo' }, { label: 'Fecha', field: 'fecha' },
+  { label: 'Período', field: 'periodo' }, { label: 'Concepto', field: 'concepto' },
+  { label: 'Tipo', field: 'tipo' }, { label: 'Estado', field: 'estado' },
+  { label: 'Sucursal', field: 'sucursal' }, { label: 'Código de cuenta', field: 'cuenta_codigo' },
+  { label: 'Cuenta', field: 'cuenta_nombre' }, { label: 'Detalle de línea', field: 'descripcion' },
+  { label: 'Debe', field: 'debe' }, { label: 'Haber', field: 'haber' }
+]
+const filtrosAplicados = () => [
+  `Ejercicio: ${periodoActual.value?.anio || ''}`,
+  `Mes: ${filtroMes.value ? nombresMeses[filtroMes.value - 1] : 'Ejercicio completo'}`,
+  `Tipo: ${tipos.find(x => x.value === filtroTipo.value)?.label || 'Todos'}`,
+  `Estado: ${estados.find(x => x.value === filtroEstado.value)?.label || 'Todos'}`,
+  `Sucursal: ${sucursales.value.find(x => Number(x.id) === Number(filtroSucursal.value))?.nombre || 'Todas'}`,
+  `Desde: ${filtroDesde.value || 'Sin límite'}`, `Hasta: ${filtroHasta.value || 'Sin límite'}`,
+  ...(asientoEnfocado.value ? [`Asiento: ${asientoEnfocado.value}`] : [])
+]
+async function filasDetalladas() {
+  let lista = asientos.value
+  if (asientoEnfocado.value) {
+    const params = { periodo_id: filtroPeriodo.value }
+    if (filtroTipo.value) params.tipo = filtroTipo.value
+    if (filtroSucursal.value) params.sucursal_id = filtroSucursal.value
+    if (filtroEstado.value) params.estado = filtroEstado.value
+    if (filtroDesde.value) params.desde = filtroDesde.value
+    if (filtroHasta.value) params.hasta = filtroHasta.value
+    if (asientoEnfocado.value) params.asiento_id = Number(asientoEnfocado.value)
+    lista = (await asientosService.listar(params)).asientos || []
+  }
+  const entries = []
+  for (let start = 0; start < lista.length; start += 15) {
+    const lote = await Promise.all(lista.slice(start, start + 15).map(async asiento => {
+      const detalle = detalles.value[asiento.id] || await asientosService.detalle(asiento.id)
+      detalles.value[asiento.id] = detalle
+      const cab = detalle.asiento || asiento
+      return (detalle.detalles || []).map(linea => ({
+        codigo: cab.codigo || asiento.codigo, fecha: String(cab.fecha || asiento.fecha || '').slice(0, 10),
+        periodo: `${cab.periodo_anio || asiento.periodo_anio || ''} ${cab.periodo_estado || asiento.periodo_estado || ''}`.trim(),
+        concepto: cab.concepto || asiento.concepto, tipo: cab.tipo || asiento.tipo, estado: cab.estado || asiento.estado,
+        sucursal: sucursales.value.find(sucursal => Number(sucursal.id) === Number(cab.sucursal_id || asiento.sucursal_id))?.nombre || '', cuenta_codigo: linea.cuenta_codigo,
+        cuenta_nombre: linea.cuenta_nombre, descripcion: linea.descripcion || '', debe: Number(linea.debe || 0), haber: Number(linea.haber || 0)
+      }))
+    }))
+    entries.push(...lote)
+  }
+  return entries.flat()
+}
+async function exportar() {
+  try { descargarExcel(`libro-diario-${periodoActual.value?.anio || 'ejercicio'}`, columnasExportacion, await filasDetalladas(), filtrosAplicados()) }
+  catch (e) { error.value = `No se pudo preparar el Excel del diario. (${e.message})` }
+}
+async function exportarPdf() {
+  try { const filas = await filasDetalladas(); const totalAsientos = new Set(filas.map(fila => fila.codigo)).size; imprimirReporte({ titulo: 'Libro Diario', subtitulo: 'Detalle de todos los asientos que cumplen los filtros', filtros: filtrosAplicados(), columnas: columnasExportacion, filas, nota: `Asientos incluidos: ${totalAsientos}. Líneas de detalle: ${filas.length}.` }) }
+  catch (e) { error.value = `No se pudo preparar el PDF del diario. (${e.message})` }
 }
 
 onMounted(async () => {
@@ -507,17 +573,11 @@ onMounted(async () => {
     ])
     periodos.value = perRes.periodos.map(p => ({ ...p, anio: String(p.anio) }))
     sucursales.value = sucRes.sucursales
-    const anioActual = new Date().getFullYear()
-    const periodoInicial = asientoEnfocado.value ? null : (periodos.value.find(p => p.estado === 'ABIERTO' && Number(p.anio) === anioActual)
-      || periodos.value.find(p => p.estado === 'ABIERTO')
-      || periodos.value[0])
-    if (periodoInicial) {
-      periodoPestana.value = String(periodoInicial.id)
-      filtroPeriodo.value = periodoInicial.id
-    }
+    const requestedPeriod = Number(route.query.periodo_id)
+    if (requestedPeriod && periodos.value.some(p => p.id === requestedPeriod)) filtroPeriodo.value = requestedPeriod
   } catch (e) {
     error.value = e.message
   }
-  await cargar()
+  if (filtroPeriodo.value) await cargar()
 })
 </script>

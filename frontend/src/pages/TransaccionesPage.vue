@@ -1,6 +1,8 @@
 <template>
   <q-page padding>
-    <div class="text-h5 q-mb-md">Registrar Transacción</div>
+    <div class="row items-center q-mb-md">
+      <div class="text-h5">Registrar transacción</div>
+    </div>
 
     <q-banner v-if="error" class="bg-red-1 text-red q-mb-md" rounded>
       {{ error }}
@@ -17,16 +19,13 @@
               v-model="cab.fecha"
               type="date"
               label="Fecha"
+              hint="El ejercicio y el mes se asignan con esta fecha; deben estar abiertos."
+              persistent-hint
               outlined
               dense
               :error="!!errorFecha"
               :error-message="errorFecha"
             />
-            <div v-if="periodoSeleccionado" class="text-caption text-grey-7 q-mt-xs">
-              Fechas permitidas: {{ mostrarFecha(periodoSeleccionado.fecha_inicio) }} a
-              {{ mostrarFecha(periodoSeleccionado.fecha_fin) }}.
-              Si cambias de período, la fecha se ajustará dentro de ese rango.
-            </div>
           </div>
           <div class="col-12 col-md-4">
             <q-input v-model="cab.concepto" label="Concepto" outlined dense />
@@ -41,22 +40,6 @@
               emit-value
               map-options
             />
-          </div>
-          <div class="col-12 col-md-2">
-            <q-select
-              v-model="cab.periodo_id"
-              :options="periodosAbiertos"
-              option-value="id"
-              option-label="anio"
-              label="Periodo"
-              outlined
-              dense
-              emit-value
-              map-options
-            />
-            <div v-if="!periodosAbiertos.length" class="text-caption text-negative q-mt-xs">
-              No hay períodos abiertos. Abre un período desde Control y auditoría para registrar asientos.
-            </div>
           </div>
           <div class="col-12 col-md-2">
             <q-select
@@ -143,10 +126,7 @@
               "
             />
           </div>
-          <div class="col-10 col-md-2">
-            <q-input v-model="lin.descripcion" label="Detalle" outlined dense />
-          </div>
-          <div class="col-2 col-md-1">
+          <div class="col-12 col-md-1">
             <q-btn
               flat
               round
@@ -184,7 +164,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { asientosService, TIPOS_ASIENTO } from '@/services/asientosService.js'
 import { cuentasService } from '@/services/cuentasService.js'
@@ -207,7 +187,6 @@ const cab = ref({
   fecha: fechaLocalHoy(),
   concepto: '',
   tipo: 'DIARIO',
-  periodo_id: null,
   sucursal_id: null
 })
 const lineas = ref([
@@ -215,16 +194,17 @@ const lineas = ref([
   { cuenta_codigo: null, debe: 0, haber: 0, descripcion: '' }
 ])
 const periodos = ref([])
-const periodosAbiertos = computed(() => periodos.value.filter(p => p.estado === 'ABIERTO'))
-const periodoSeleccionado = computed(() =>
-  periodos.value.find(p => p.id === cab.value.periodo_id) || null
-)
 const errorFecha = computed(() => {
-  const periodo = periodoSeleccionado.value
-  if (!periodo || !cab.value.fecha) return ''
-  if (cab.value.fecha < periodo.fecha_inicio || cab.value.fecha > periodo.fecha_fin) {
-    return `La fecha no corresponde al período ${periodo.anio}. Elige una entre ${mostrarFecha(periodo.fecha_inicio)} y ${mostrarFecha(periodo.fecha_fin)}.`
-  }
+  if (!cab.value.fecha) return 'Selecciona la fecha del asiento.'
+  const coincidencias = periodos.value.filter(p => cab.value.fecha >= p.fecha_inicio && cab.value.fecha <= p.fecha_fin)
+  if (!coincidencias.length) return 'No existe un ejercicio contable que incluya esta fecha.'
+  if (coincidencias.length > 1) return 'La fecha coincide con más de un ejercicio contable; revisa los períodos en Control.'
+  const periodo = coincidencias[0]
+  if (periodo.estado !== 'ABIERTO') return `El ejercicio ${periodo.anio} está cerrado.`
+  const mes = Number(String(cab.value.fecha).slice(5, 7))
+  const subperiodo = periodo.meses?.find(item => Number(item.mes) === mes)
+  if (!subperiodo) return 'Este mes no está habilitado dentro del ejercicio contable.'
+  if (subperiodo.estado !== 'ABIERTO') return `El mes ${String(mes).padStart(2, '0')}/${periodo.anio} está cerrado y no admite asientos.`
   return ''
 })
 const sucursales = ref([])
@@ -235,13 +215,13 @@ const error = ref('')
 const ok = ref('')
 
 const totalDebe = computed(() =>
-  lineas.value.reduce((s, l) => s + (parseFloat(l.debe) || 0), 0)
+  lineas.value.reduce((s, l) => s + Math.round((Number(l.debe) || 0) * 100), 0) / 100
 )
 const totalHaber = computed(() =>
-  lineas.value.reduce((s, l) => s + (parseFloat(l.haber) || 0), 0)
+  lineas.value.reduce((s, l) => s + Math.round((Number(l.haber) || 0) * 100), 0) / 100
 )
 const cuadrado = computed(
-  () => totalDebe.value.toFixed(2) === totalHaber.value.toFixed(2)
+  () => Math.round(totalDebe.value * 100) === Math.round(totalHaber.value * 100)
 )
 const lineasValidas = computed(() =>
   lineas.value.every(l => {
@@ -254,11 +234,9 @@ const puedeGuardar = computed(
   () =>
     !guardando.value &&
     cab.value.concepto.trim().length >= 3 &&
-    cab.value.periodo_id &&
     lineas.value.length >= 2 &&
     lineasValidas.value &&
     !errorFecha.value &&
-    periodoSeleccionado.value?.estado === 'ABIERTO' &&
     cuadrado.value &&
     totalDebe.value > 0
 )
@@ -269,20 +247,8 @@ function mostrarFecha(fecha) {
   return `${dia}/${mes}/${anio}`
 }
 
-watch(
-  () => cab.value.periodo_id,
-  id => {
-    const periodo = periodos.value.find(p => p.id === id)
-    if (!periodo) return
-    if (cab.value.fecha < periodo.fecha_inicio || cab.value.fecha > periodo.fecha_fin) {
-      cab.value.fecha = periodo.fecha_inicio
-    }
-    error.value = ''
-  }
-)
-
 function agregarLinea() {
-  lineas.value.push({ cuenta_codigo: null, debe: 0, haber: 0, descripcion: '' })
+  lineas.value.push({ cuenta_codigo: null, debe: 0, haber: 0 })
 }
 
 function filtrarCuentas(val, update) {
@@ -310,10 +276,6 @@ async function cargarBase() {
     hojas.value = todas.filter(c => !padres.has(c.codigo))
     periodos.value = perRes.periodos.map(p => ({ ...p, anio: String(p.anio) }))
     sucursales.value = sucRes.sucursales
-    const hoy = fechaLocalHoy()
-    const periodoInicial = periodosAbiertos.value.find(p => p.fecha_inicio <= hoy && hoy <= p.fecha_fin)
-      || periodosAbiertos.value[0]
-    if (periodoInicial) cab.value.periodo_id = periodoInicial.id
     if (sucursales.value.length && !cab.value.sucursal_id)
       cab.value.sucursal_id = sucursales.value[0].id
   } catch (e) {
@@ -328,29 +290,26 @@ async function guardar() {
     error.value = errorFecha.value
     return
   }
-  if (!periodoSeleccionado.value || periodoSeleccionado.value.estado !== 'ABIERTO') {
-    error.value = 'Selecciona un período contable abierto para registrar el asiento.'
-    return
-  }
   guardando.value = true
   try {
     const res = await asientosService.crear({
       fecha: cab.value.fecha,
       concepto: cab.value.concepto.trim(),
       tipo: cab.value.tipo,
-      periodo_id: cab.value.periodo_id,
       sucursal_id: cab.value.sucursal_id,
       detalles: lineas.value.map(l => ({
         cuenta_codigo: l.cuenta_codigo,
         debe: parseFloat(l.debe) || 0,
-        haber: parseFloat(l.haber) || 0,
-        descripcion: l.descripcion || undefined
+        haber: parseFloat(l.haber) || 0
       }))
     })
-    ok.value = `Asiento ${res.asiento.codigo} guardado (${res.estado_partida}, debe ${res.total_debe}).`
+    const estado = res.estado === 'VIGENTE'
+      ? 'contabilizado automáticamente'
+      : 'guardado; queda pendiente de aprobación'
+    ok.value = `Asiento ${res.asiento.codigo} ${estado} (${res.estado_partida}, debe ${res.total_debe}).`
     lineas.value = [
-      { cuenta_codigo: null, debe: 0, haber: 0, descripcion: '' },
-      { cuenta_codigo: null, debe: 0, haber: 0, descripcion: '' }
+      { cuenta_codigo: null, debe: 0, haber: 0 },
+      { cuenta_codigo: null, debe: 0, haber: 0 }
     ]
     cab.value.concepto = ''
   } catch (e) {

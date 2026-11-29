@@ -1,6 +1,7 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="periodoSeleccionado" flat icon="arrow_back" label="Períodos" @click="volverPeriodos" class="q-mr-sm" />
       <div>
         <div class="text-h5">Balance General</div>
         <div v-if="datos.fecha_corte" class="text-caption text-grey-7">
@@ -18,29 +19,21 @@
         }}
       </q-badge>
       <q-space />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="table_view" label="CSV" @click="exportar" />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="imprimirPdf" />
+      <q-btn v-if="periodoSeleccionado && auth.tienePermiso('reportes.crear')" flat icon="table_view" label="Excel" @click="exportar" />
+      <q-btn v-if="periodoSeleccionado && auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="exportarPdf" />
     </div>
 
     <q-banner v-if="error" class="bg-red-1 text-red q-mb-md" rounded>
       {{ error }}
     </q-banner>
 
-    <div class="row q-col-gutter-md q-mb-md">
+    <PeriodoSelector v-if="!periodoSeleccionado" :periodos="periodos" @select="seleccionarPeriodo" />
+    <div v-if="periodoSeleccionado" class="row q-mb-md">
       <div class="col-12 col-md-4">
-        <q-select
-          v-model="filtroPeriodo"
-          :options="periodos"
-          option-value="id"
-          option-label="anio"
-          label="Periodo"
-          outlined
-          dense
-          emit-value
-          map-options
-          @update:model-value="cargar"
-        />
+        <MesReporteSelector v-model="filtroMes" :meses="periodoSeleccionado?.meses || []" @update:model-value="cargar" />
       </div>
+    </div>
+    <div v-if="periodoSeleccionado && !cargando" class="row q-col-gutter-md q-mb-md">
       <div class="col-12 col-md-8 row items-center q-gutter-md">
         <q-chip color="blue-1">Activo: {{ fmt(datos.activo.total) }}</q-chip>
         <q-chip color="orange-1">
@@ -49,12 +42,12 @@
       </div>
     </div>
 
-    <q-card v-if="cargando" flat bordered class="text-center q-pa-md q-mb-md">
+    <q-card v-if="periodoSeleccionado && cargando" flat bordered class="text-center q-pa-md q-mb-md">
       <q-spinner color="primary" size="24px" />
       <span class="q-ml-sm">Calculando balance…</span>
     </q-card>
 
-    <template v-else>
+    <template v-else-if="periodoSeleccionado">
       <SeccionBalance
         titulo="ACTIVO"
         :rubros="datos.activo.rubros"
@@ -107,11 +100,13 @@
 
 <script setup>
 import { useAuthStore } from '@/stores/auth.js'
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { reportesService } from '@/services/reportesService.js'
 import { asientosService } from '@/services/asientosService.js'
 import SeccionBalance from '@/components/SeccionBalance.vue'
-import { descargarCsv, imprimirPdf } from '@/utils/exportacion.js'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
+import MesReporteSelector from '@/components/MesReporteSelector.vue'
 
 const auth = useAuthStore()
 const datos = ref({
@@ -127,7 +122,10 @@ const datos = ref({
 const cargando = ref(false)
 const error = ref('')
 const filtroPeriodo = ref(null)
+const filtroMes = ref(null)
 const periodos = ref([])
+const periodoSeleccionado = computed(() => periodos.value.find(p => p.id === filtroPeriodo.value) || null)
+const nombresMeses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
 
 function fmt(v) {
   return Number(v || 0).toFixed(2)
@@ -139,7 +137,7 @@ function fechaFmt(v) {
   return `${dia}/${mes}/${anio}`
 }
 
-function exportar() {
+function filasBalance() {
   const filas = []
   for (const [grupo, bloque] of [
     ['Activo', datos.value.activo],
@@ -151,41 +149,67 @@ function exportar() {
         grupo,
         codigo: rubro.codigo,
         nombre: rubro.nombre,
-        saldo: rubro.saldo
+        saldo: rubro.saldo,
+        nivel: 'Rubro'
       })
       for (const linea of rubro.lineas || [])
         filas.push({
           grupo,
           codigo: linea.codigo,
           nombre: linea.nombre,
-          saldo: linea.saldo
+          saldo: linea.saldo,
+          nivel: 'Cuenta'
         })
     }
+    filas.push({ grupo, codigo: '', nombre: `Total ${grupo}`, saldo: bloque.total, nivel: 'Total' })
   }
-  descargarCsv(
-    'balance-general',
-    [
+  filas.push({ grupo: 'Patrimonio', codigo: '', nombre: 'Resultado del ejercicio', saldo: datos.value.patrimonio.resultado_ejercicio, nivel: 'Resultado' })
+  return filas
+}
+
+const columnasBalance = [
       { label: 'Grupo', field: 'grupo' },
+      { label: 'Nivel', field: 'nivel' },
       { label: 'Código', field: 'codigo' },
       { label: 'Cuenta', field: 'nombre' },
       { label: 'Saldo', field: 'saldo' }
-    ],
-    filas
-  )
+]
+
+function filtrosBalance() {
+  const mes = filtroMes.value ? nombresMeses[Number(filtroMes.value) - 1] : 'Ejercicio completo'
+  return [`Ejercicio: ${periodoSeleccionado.value?.anio || ''}`, `Corte: ${mes}`, datos.value.fecha_corte ? `Fecha de corte: ${fechaFmt(datos.value.fecha_corte)}` : '']
+}
+
+function exportar() {
+  descargarExcel('balance-general', columnasBalance, filasBalance(), filtrosBalance())
+}
+
+function exportarPdf() {
+  imprimirReporte({ titulo: 'Balance General', subtitulo: `Activo ${fmt(datos.value.activo.total)} · Pasivo + patrimonio ${fmt(datos.value.total_pasivo_patrimonio)} · ${datos.value.cuadrado ? 'Cuadrado' : `Diferencia ${fmt(datos.value.diferencia)}`}`, filtros: filtrosBalance(), columnas: columnasBalance, filas: filasBalance(), nota: 'Saldos acumulados hasta la fecha de corte seleccionada.' })
 }
 
 async function cargar() {
+  if (!filtroPeriodo.value) return
   cargando.value = true
   error.value = ''
   try {
-    datos.value = await reportesService.balanceGeneral(
-      filtroPeriodo.value || undefined
-    )
+    datos.value = await reportesService.balanceGeneral(filtroPeriodo.value || undefined, filtroMes.value)
   } catch (e) {
     error.value = `No se pudo cargar el balance. (${e.message})`
   } finally {
     cargando.value = false
   }
+}
+
+function seleccionarPeriodo(periodo) {
+  filtroPeriodo.value = periodo.id
+  filtroMes.value = null
+  cargar()
+}
+
+function volverPeriodos() {
+  filtroPeriodo.value = null
+  filtroMes.value = null
 }
 
 onMounted(async () => {
@@ -194,10 +218,8 @@ onMounted(async () => {
     periodos.value = perRes.periodos
       .map(p => ({ ...p, anio: String(p.anio) }))
       .sort((a, b) => String(b.fecha_fin).localeCompare(String(a.fecha_fin)))
-    if (periodos.value.length) filtroPeriodo.value = periodos.value[0].id
   } catch (e) {
     error.value = e.message
   }
-  await cargar()
 })
 </script>

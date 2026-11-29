@@ -75,6 +75,11 @@
         </div>
         <q-space />
         <q-btn
+          v-if="auth.tienePermiso('cuentas.crear')"
+          flat color="primary" icon="edit" label="Editar cuenta"
+          @click="abrirEdicion"
+        />
+        <q-btn
           v-if="auth.tienePermiso('cuentas.eliminar')"
           outline
           color="negative"
@@ -89,18 +94,11 @@
         </q-btn>
       </q-card-section>
       <q-card-section>
-        <div class="text-subtitle2 q-mb-sm"
-          >Subcuentas ({{ seleccionada.hijos.length }})</div
-        >
-        <q-chip
-          v-for="h in seleccionada.hijos"
-          :key="h.codigo"
-          icon="subdirectory_arrow_right"
-        >
-          {{ h.codigo }} · {{ h.nombre }}
-        </q-chip>
-        <div v-if="!seleccionada.hijos.length" class="text-caption text-grey-7">
-          Es cuenta hoja: permite movimientos en asientos.
+        <div class="text-subtitle2 q-mb-xs">Descripción de la cuenta</div>
+        <div class="q-mb-md">{{ descripcionCuentaSeleccionada }}</div>
+        <div class="row q-col-gutter-md q-mb-md">
+          <div class="col-12 col-md-6"><strong>Se carga (Debe):</strong> {{ seleccionada.cuenta.se_carga || '—' }}</div>
+          <div class="col-12 col-md-6"><strong>Se abona (Haber):</strong> {{ seleccionada.cuenta.se_abona || '—' }}</div>
         </div>
       </q-card-section>
     </q-card>
@@ -114,15 +112,29 @@
           <q-input v-model="form.nombre" label="Nombre" outlined dense />
           <q-select
             v-model="form.naturaleza"
-            :options="['Deudora', 'Acreedora', 'Deudora o Acreedora']"
+            :options="['Deudora', 'Acreedora']"
             label="Naturaleza"
+            outlined
+            dense
+          />
+          <q-checkbox v-model="form.esRaiz" label="Crear cuenta raíz (clase contable)" />
+          <q-input
+            v-if="form.esRaiz"
+            v-model.number="form.numeroRaiz"
+            type="number"
+            label="Número entero de clase no usado"
+            hint="El código se guardará con .0 al final. El número debe estar libre."
+            min="1"
+            max="999"
+            step="1"
             outlined
             dense
           />
           <q-select
             v-model="form.padre"
             :options="opcionesPadre"
-            label="Cuenta padre obligatoria"
+            :label="form.esRaiz ? 'Cuenta padre (no aplica a una raíz)' : 'Cuenta padre obligatoria'"
+            :disable="form.esRaiz"
             outlined
             dense
             use-input
@@ -133,14 +145,20 @@
             input-debounce="200"
             @filter="filtrarPadre"
           />
-          <div class="text-caption text-grey-7">
+          <div v-if="form.esRaiz && codigoRaizSugerido" class="text-caption text-primary">
+            Código de raíz: {{ codigoRaizSugerido }}
+          </div>
+          <div v-if="!form.esRaiz" class="text-caption text-grey-7">
             Nivel asignado automáticamente: {{ nivelCalculado || 'selecciona una cuenta padre' }}
           </div>
-          <div v-if="codigoSugerido" class="text-caption text-primary">
+          <div v-if="!form.esRaiz && codigoSugerido" class="text-caption text-primary">
             Código que asignará el sistema: {{ codigoSugerido }}
           </div>
+          <q-input v-model="form.descripcion" type="textarea" autogrow label="Descripción: qué representa y cuándo se usa" outlined />
+          <q-input v-model="form.se_carga" type="textarea" autogrow label="Se carga (Debe)" outlined />
+          <q-input v-model="form.se_abona" type="textarea" autogrow label="Se abona (Haber)" outlined />
           <div class="text-caption text-grey-7">
-            El código y el nivel se generan según la jerarquía. No se pueden crear cuentas raíz ni escribir códigos manuales.
+            Las cuentas raíz usan las clases contables estándar 1 a 7. El sistema evita números repetidos. Las subcuentas conservan el código automático según su padre.
           </div>
           <q-banner v-if="errorForm" class="bg-red-1 text-red" rounded dense>
             {{ errorForm }}
@@ -154,6 +172,26 @@
             :loading="guardando"
             @click="guardar"
           />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
+    <q-dialog v-model="editarDialogo">
+      <q-card style="min-width: 380px; width: 720px; max-width: 95vw">
+        <q-card-section><div class="text-h6">Editar cuenta {{ seleccionada?.cuenta.codigo }}</div></q-card-section>
+        <q-card-section class="q-gutter-md">
+          <q-input v-model="editarForm.nombre" label="Nombre de la cuenta" outlined dense />
+          <q-select v-model="editarForm.naturaleza" :options="opcionesNaturalezaEdicion" label="Naturaleza" outlined dense />
+          <q-input v-model="editarForm.descripcion" type="textarea" autogrow label="Descripción" outlined />
+          <q-input v-model="editarForm.se_carga" type="textarea" autogrow label="Se carga (Debe)" outlined />
+          <q-input v-model="editarForm.se_abona" type="textarea" autogrow label="Se abona (Haber)" outlined />
+          <q-select v-model="editarForm.codigo_padre" :options="opcionesPadreEdicion" label="Cuenta padre" emit-value map-options outlined dense />
+          <div class="text-caption text-grey-7">Cambiar el padre genera un nuevo código. Solo se permite si la cuenta no tiene subcuentas ni movimientos asociados.</div>
+          <q-banner v-if="errorForm" class="bg-red-1 text-red" rounded dense>{{ errorForm }}</q-banner>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat label="Cancelar" v-close-popup />
+          <q-btn color="primary" label="Guardar cambios" :loading="guardando" @click="guardarEdicion" />
         </q-card-actions>
       </q-card>
     </q-dialog>
@@ -196,13 +234,15 @@ const busqueda = ref('')
 const seleccionada = ref(null)
 const seleccionado = ref(null)
 const dialogo = ref(false)
+const editarDialogo = ref(false)
 const confirmacionEliminar = ref(false)
 const guardando = ref(false)
 const eliminando = ref(false)
 const errorForm = ref('')
 const todas = ref([])
 
-const form = ref({ nombre: '', naturaleza: 'Deudora', padre: null })
+const form = ref({ nombre: '', naturaleza: 'Deudora', padre: null, esRaiz: false, numeroRaiz: null, descripcion: '', se_carga: '', se_abona: '' })
+const editarForm = ref({})
 
 /** Árbol anidado desde la lista plana (padre -> hijos). Solo raíces al inicio. */
 const arbol = computed(() => {
@@ -237,7 +277,23 @@ watch(seleccionado, codigo => {
   if (codigo) verDetalle(codigo)
 })
 const cuentaPadre = computed(() => todas.value.find(c => c.codigo === form.value.padre))
+const descripcionCuentaSeleccionada = computed(() => {
+  if (!seleccionada.value) return ''
+  const cuenta = seleccionada.value.cuenta
+  const base = String(cuenta.descripcion || 'Descripción pendiente de completar.')
+    .replace(/\s*Comprende estas cuentas:.*$/i, '')
+    .trim()
+  const hijos = seleccionada.value.hijos || []
+  if (!hijos.length) return base
+  const lista = hijos.map(h => `${h.codigo} · ${h.nombre}`).join('; ')
+  return `${base} Comprende estas cuentas: ${lista}.`
+})
 const nivelCalculado = computed(() => cuentaPadre.value ? cuentaPadre.value.nivel + 1 : null)
+const codigoRaizSugerido = computed(() => {
+  const numero = form.value.numeroRaiz
+  return Number.isInteger(numero) && numero >= 1 && numero <= 999 ? `${numero}.0` : ''
+})
+const opcionesNaturalezaEdicion = computed(() => editarForm.value.naturaleza === 'Deudora o Acreedora' ? ['Deudora','Acreedora','Deudora o Acreedora'] : ['Deudora','Acreedora'])
 function tieneCodigoJerarquicoValido(cuenta) {
   const segmentos = cuenta.codigo.split('.')
   const esRaiz = cuenta.nivel === 1 && segmentos.length === 2 && segmentos[1] === '0'
@@ -256,6 +312,11 @@ const codigoSugerido = computed(() => {
 })
 
 const opcionesPadre = ref([])
+const opcionesPadreEdicion = computed(() => {
+  const codigo = seleccionada.value?.cuenta.codigo
+  return todas.value.filter(c => c.codigo !== codigo && c.nivel < 5 && tieneCodigoJerarquicoValido(c))
+    .map(c => ({ label: `${c.codigo} · ${c.nombre}`, value: c.codigo }))
+})
 
 function filtrarPadre(val, update) {
   update(() => {
@@ -294,16 +355,50 @@ async function verDetalle(codigo) {
 }
 
 function abrirDialogo() {
-  form.value = { nombre: '', naturaleza: 'Deudora', padre: null }
+  form.value = { nombre: '', naturaleza: 'Deudora', padre: null, esRaiz: false, numeroRaiz: null, descripcion: '', se_carga: '', se_abona: '' }
   errorForm.value = ''
   dialogo.value = true
+}
+
+function abrirEdicion() {
+  const c = seleccionada.value?.cuenta
+  if (!c) return
+  editarForm.value = { nombre:c.nombre, naturaleza:c.naturaleza, descripcion:c.descripcion || '', se_carga:c.se_carga || '', se_abona:c.se_abona || '', codigo_padre:c.codigo_padre }
+  errorForm.value = ''
+  editarDialogo.value = true
+}
+
+async function guardarEdicion() {
+  errorForm.value = ''
+  guardando.value = true
+  try {
+    const res = await cuentasService.actualizar(seleccionada.value.cuenta.codigo, editarForm.value)
+    editarDialogo.value = false
+    ok.value = `Cuenta ${res.cuenta.codigo} actualizada.`
+    const codigoActualizado = res.cuenta.codigo
+    await cargar()
+    seleccionado.value = codigoActualizado
+    await verDetalle(codigoActualizado)
+  } catch (e) {
+    errorForm.value = e.message
+  } finally {
+    guardando.value = false
+  }
 }
 
 async function guardar() {
   errorForm.value = ''
   ok.value = ''
-  if (!form.value.padre || !form.value.nombre.trim()) {
-    errorForm.value = 'Selecciona una cuenta padre e ingresa el nombre de la cuenta.'
+  if (!form.value.nombre.trim()) {
+    errorForm.value = 'Ingresa el nombre de la cuenta.'
+    return
+  }
+  if (form.value.esRaiz && (!Number.isInteger(form.value.numeroRaiz) || form.value.numeroRaiz < 1 || form.value.numeroRaiz > 999)) {
+    errorForm.value = 'El número de la cuenta raíz debe ser un entero positivo libre.'
+    return
+  }
+  if (!form.value.esRaiz && !form.value.padre) {
+    errorForm.value = 'Selecciona una cuenta padre o marca la opción para crear una cuenta raíz.'
     return
   }
   guardando.value = true
@@ -311,7 +406,12 @@ async function guardar() {
     const res = await cuentasService.crear({
       nombre: form.value.nombre.trim(),
       naturaleza: form.value.naturaleza,
-      codigo_padre: form.value.padre
+      descripcion: form.value.descripcion || null,
+      se_carga: form.value.se_carga || null,
+      se_abona: form.value.se_abona || null,
+      ...(form.value.esRaiz
+        ? { codigo_raiz: form.value.numeroRaiz }
+        : { codigo_padre: form.value.padre })
     })
     dialogo.value = false
     ok.value = `Cuenta ${res.cuenta.codigo} creada.`

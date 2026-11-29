@@ -52,8 +52,8 @@ def main():
         return 1
     print(f"\n[0] Período abierto: {periodo['anio']} (id {periodo['id']})")
 
-    # --- 1. El auxiliar registra un asiento -> debe quedar PENDIENTE ---
-    print("\n[1] Auxiliar registra un asiento (no tiene 'asientos.aprobar'):")
+    # --- 1. Un asiento diario normal se contabiliza sin aprobación ---
+    print("\n[1] Auxiliar registra un asiento DIARIO normal:")
     r = requests.post(
         f"{BASE}/api/asientos",
         headers=hdr(tok_aux),
@@ -74,13 +74,13 @@ def main():
         return 1
     asiento = r.json()["asiento"]
     estado = r.json().get("estado")
-    ok = estado == "PENDIENTE"
+    ok = estado == "VIGENTE"
     if not ok:
         fallos += 1
-    print(f"    [{'OK  ' if ok else 'FALLA'}] asiento {asiento['codigo']} creado con estado {estado} (se esperaba PENDIENTE)")
+    print(f"    [{'OK  ' if ok else 'FALLA'}] asiento {asiento['codigo']} creado con estado {estado} (se esperaba VIGENTE)")
 
-    # --- 2. El auxiliar NO puede aprobar ---
-    print("\n[2] Auxiliar intenta aprobar su propio asiento:")
+    # --- 2. El auxiliar no tiene permiso para aprobar manualmente ---
+    print("\n[2] Auxiliar intenta usar la aprobación reservada:")
     r = requests.post(f"{BASE}/api/asientos/{asiento['id']}/aprobar", headers=hdr(tok_aux))
     ok = r.status_code == 403
     if not ok:
@@ -95,15 +95,15 @@ def main():
         fallos += 1
     print(f"    [{'OK  ' if ok else 'FALLA'}] HTTP {r.status_code} (se esperaba 403)")
 
-    # --- 4. El contador aprueba ---
-    print("\n[4] Contador aprueba el asiento:")
+    # --- 4. El contador no puede volver a aprobar un asiento ya vigente ---
+    print("\n[4] Contador intenta aprobar un asiento ya contabilizado:")
     r = requests.post(f"{BASE}/api/asientos/{asiento['id']}/aprobar", headers=hdr(tok_cont))
-    ok = r.status_code == 200
+    ok = r.status_code == 409
     if not ok:
         fallos += 1
-        print(f"    [FALLA] HTTP {r.status_code} {r.text[:200]}")
+        print(f"    [FALLA] HTTP {r.status_code} (se esperaba 409) {r.text[:200]}")
     else:
-        print(f"    [OK  ] HTTP 200 -> estado {r.json().get('asiento', {}).get('estado')}")
+        print("    [OK  ] HTTP 409 -> ya estaba contabilizado")
 
     # --- 5. El contador anula (con reversión) ---
     print("\n[5] Contador anula el asiento (se genera reversión):")

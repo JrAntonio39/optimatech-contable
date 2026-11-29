@@ -1,11 +1,12 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="periodoSeleccionado" flat icon="arrow_back" label="Períodos" @click="volverPeriodos" class="q-mr-sm" />
       <div class="text-h5">Balance Inicial</div>
       <q-badge color="primary" class="q-ml-sm">{{ total }} apertura(s)</q-badge>
       <q-space />
       <q-btn
-        v-if="auth.tienePermiso('asientos.crear')"
+        v-if="auth.tienePermiso('asientos.crear') && periodoSeleccionado?.estado === 'ABIERTO'"
         color="primary"
         icon="add"
         label="Registrar balance inicial"
@@ -16,13 +17,14 @@
     <q-banner v-if="error" class="bg-red-1 text-red q-mb-md" rounded>
       {{ error }}
     </q-banner>
-    <q-card v-if="cargando" flat bordered class="text-center q-pa-md">
+    <PeriodoSelector v-if="!periodoSeleccionado" :periodos="periodos" @select="seleccionarPeriodo" />
+    <q-card v-else-if="cargando" flat bordered class="text-center q-pa-md">
       <q-spinner color="primary" size="24px" />
       <span class="q-ml-sm">Cargando apertura…</span>
     </q-card>
 
     <q-table
-      v-else
+      v-if="periodoSeleccionado"
       :rows="aperturas"
       :columns="columnas"
       row-key="id"
@@ -113,10 +115,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { asientosService } from '@/services/asientosService.js'
 import { useAuthStore } from '@/stores/auth.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -125,6 +128,9 @@ const detalles = ref({})
 const total = ref(0)
 const cargando = ref(false)
 const error = ref('')
+const periodos = ref([])
+const periodoId = ref(null)
+const periodoSeleccionado = computed(() => periodos.value.find(p => p.id === periodoId.value) || null)
 
 const columnas = [
   { name: 'expand', label: '', field: 'expand', align: 'center' },
@@ -166,7 +172,7 @@ const columnas = [
 ]
 
 function irARegistrar() {
-  router.push({ path: '/transacciones', query: { tipo: 'APERTURA' } })
+  router.push({ path: '/transacciones', query: { tipo: 'APERTURA', periodo_id: periodoId.value } })
 }
 
 async function alternar(props) {
@@ -185,7 +191,8 @@ async function cargar() {
   cargando.value = true
   error.value = ''
   try {
-    const res = await asientosService.listar({ tipo: 'APERTURA' })
+    if (!periodoId.value) return
+    const res = await asientosService.listar({ tipo: 'APERTURA', periodo_id: periodoId.value })
     aperturas.value = res.asientos
     total.value = res.total
   } catch (e) {
@@ -195,5 +202,23 @@ async function cargar() {
   }
 }
 
-onMounted(cargar)
+function seleccionarPeriodo(p) {
+  periodoId.value = p.id
+  cargar()
+}
+
+function volverPeriodos() {
+  periodoId.value = null
+  aperturas.value = []
+  total.value = 0
+}
+
+onMounted(async () => {
+  try {
+    const res = await asientosService.periodos()
+    periodos.value = res.periodos.map(p => ({ ...p, anio: String(p.anio) }))
+  } catch (e) {
+    error.value = e.message
+  }
+})
 </script>

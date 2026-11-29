@@ -6,6 +6,8 @@
         <div class="text-caption text-grey-7">Personal, cargos y datos laborales de OptimaTech</div>
       </div>
       <q-space />
+      <q-btn flat icon="table_view" label="Excel" @click="exportarExcel" />
+      <q-btn flat icon="picture_as_pdf" label="PDF" @click="exportarPdf" />
       <q-btn v-if="auth.tienePermiso('planilla.crear')" color="primary" icon="person_add" label="Nuevo empleado" @click="abrirNuevo" />
     </div>
 
@@ -65,6 +67,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useAuthStore } from '@/stores/auth.js'
 import { api } from '@/services/api.js'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
 
 const $q = useQuasar()
 const auth = useAuthStore()
@@ -92,6 +95,7 @@ const opcionesEstado = [
   { label: 'Todos', value: 'TODOS' }
 ]
 const empleadosVisibles = computed(() => filtroEstado.value === 'TODOS' ? empleados.value : empleados.value.filter(employee => employee.estado === filtroEstado.value))
+const empleadosFiltrados = computed(() => { const term=filtro.value.trim().toLocaleLowerCase(); return term ? empleadosVisibles.value.filter(row => JSON.stringify(row).toLocaleLowerCase().includes(term)) : empleadosVisibles.value })
 const columns = [
   { name: 'codigo', label: 'Código', field: 'codigo', align: 'left' },
   { name: 'nombre', label: 'Empleado', field: r => `${r.nombres} ${r.apellidos}` },
@@ -102,6 +106,12 @@ const columns = [
   { name: 'estado', label: 'Estado', field: 'estado' },
   { name: 'acciones', label: 'Acciones', field: 'id', align: 'right' }
 ]
+const columnasExportables = [
+  ...columns.filter(column => column.name !== 'acciones'),
+  { label: 'NIT', field: row => row.nit || '—' }, { label: 'Fecha de ingreso', field: row => String(row.fecha_ingreso || '').slice(0, 10) }
+]
+function exportarExcel() { descargarExcel('empleados', columnasExportables, empleadosFiltrados.value, [`Estado: ${filtroEstado.value}`, `Búsqueda: ${filtro.value || 'Sin filtro'}`]) }
+function exportarPdf() { imprimirReporte({ titulo: 'Empleados', subtitulo: `${empleadosFiltrados.value.length} registro(s)`, filtros: [`Estado: ${filtroEstado.value}`, `Búsqueda: ${filtro.value || 'Sin filtro'}`], columnas: columnasExportables, filas: empleadosFiltrados.value }) }
 const dinero = value => new Intl.NumberFormat('es-SV', { style: 'currency', currency: 'USD' }).format(Number(value) || 0)
 
 async function cargar() {

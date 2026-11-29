@@ -3,7 +3,7 @@ Control del sistema: aprobaciones, anulaciones, administración de períodos y
 sucursales, y consulta de la bitácora de auditoría.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -48,10 +48,19 @@ def listar_periodos(
           FROM periodo_contable p ORDER BY p.anio DESC
         """)
     ).mappings().all()
+    meses = db.execute(
+        text("""SELECT id, periodo_id, mes, fecha_inicio, fecha_fin, estado, cerrado_en
+                 FROM periodo_contable_mes
+                ORDER BY periodo_id, mes""")
+    ).mappings().all()
+    meses_por_periodo = {}
+    for mes in meses:
+        meses_por_periodo.setdefault(mes["periodo_id"], []).append(dict(mes))
     out = []
     for r in rows:
         r = dict(r)
         r["total_debe"] = float(r["total_debe"])
+        r["meses"] = meses_por_periodo.get(r["id"], [])
         out.append(r)
     return {"total": len(out), "periodos": out}
 
@@ -80,6 +89,20 @@ def crear_periodo(
         {"a": data.anio, "i": data.fecha_inicio, "f": data.fecha_fin},
     )
     nuevo_id = res.mappings().first()["id"]
+    db.execute(
+        text("""INSERT INTO periodo_contable_mes
+                    (periodo_id, mes, fecha_inicio, fecha_fin, estado)
+                SELECT :periodo, meses.mes::smallint,
+                       GREATEST(:inicio, make_date(:anio, meses.mes, 1)),
+                       LEAST(:fin, (date_trunc('month', make_date(:anio, meses.mes, 1))
+                                      + interval '1 month - 1 day')::date),
+                       'ABIERTO'
+                  FROM generate_series(1, 12) AS meses(mes)
+                 WHERE make_date(:anio, meses.mes, 1) <= :fin
+                   AND (date_trunc('month', make_date(:anio, meses.mes, 1))
+                          + interval '1 month - 1 day')::date >= :inicio"""),
+        {"periodo": nuevo_id, "anio": data.anio, "inicio": data.fecha_inicio, "fin": data.fecha_fin},
+    )
     registrar(
         db, user, "periodos", "periodo_contable", "crear",
         registro_id=nuevo_id, registro_codigo=str(data.anio),
@@ -97,7 +120,7 @@ def actualizar_periodo(
     db: Session = Depends(get_db),
     user: Usuario = Depends(require_permission("periodos", "editar")),
 ):
-    cab = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i"), {"i": periodo_id}).mappings().first()
+    cab = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i FOR UPDATE"), {"i": periodo_id}).mappings().first()
     if not cab:
         raise HTTPException(404, f"Período {periodo_id} no encontrado")
     if cab["estado"] == "CERRADO":
@@ -141,11 +164,21 @@ def cerrar_periodo(
     db: Session = Depends(get_db),
     user: Usuario = Depends(require_permission("periodos", "cerrar")),
 ):
-    cab = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i"), {"i": periodo_id}).mappings().first()
+    cab = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i FOR UPDATE"), {"i": periodo_id}).mappings().first()
     if not cab:
         raise HTTPException(404, f"Período {periodo_id} no encontrado")
     if cab["estado"] == "CERRADO":
         raise HTTPException(400, f"El período {cab['anio']} ya está cerrado")
+
+    meses = db.execute(
+        text("SELECT id, estado FROM periodo_contable_mes WHERE periodo_id=:id ORDER BY mes FOR UPDATE"),
+        {"id": periodo_id},
+    ).mappings().all()
+    if not meses:
+        raise HTTPException(409, "El ejercicio no tiene subperíodos mensuales; ejecute la migración db/020_subperiodos_mensuales.sql")
+    abiertos = sum(1 for mes in meses if mes["estado"] != "CERRADO")
+    if abiertos:
+        raise HTTPException(400, f"Cierre primero los {abiertos} mes(es) que siguen abiertos en {cab['anio']}")
 
     pendientes = db.execute(
         text("SELECT COUNT(*) AS n FROM asiento WHERE periodo_id=:p AND estado='PENDIENTE'"),
@@ -167,13 +200,96 @@ def cerrar_periodo(
     return {"msg": f"Período {cab['anio']} cerrado", "estado": "CERRADO"}
 
 
+@router.post("/periodos/{periodo_id}/meses/{mes}/cerrar", summary="Cerrar un mes del ejercicio")
+def cerrar_mes_periodo(
+    periodo_id: int,
+    mes: int,
+    db: Session = Depends(get_db),
+    user: Usuario = Depends(require_permission("periodos", "cerrar")),
+):
+    if mes < 1 or mes > 12:
+        raise HTTPException(400, "El mes debe estar entre 1 y 12")
+    periodo = db.execute(
+        text("SELECT id, anio, estado FROM periodo_contable WHERE id=:id FOR SHARE"), {"id": periodo_id}
+    ).mappings().first()
+    if not periodo:
+        raise HTTPException(404, "Período contable no encontrado")
+    if periodo["estado"] != "ABIERTO":
+        raise HTTPException(400, f"El ejercicio {periodo['anio']} está cerrado")
+    subperiodo = db.execute(
+        text("SELECT * FROM periodo_contable_mes WHERE periodo_id=:p AND mes=:m FOR UPDATE"),
+        {"p": periodo_id, "m": mes},
+    ).mappings().first()
+    if not subperiodo:
+        raise HTTPException(404, "El mes no existe dentro del rango del ejercicio")
+    if subperiodo["estado"] == "CERRADO":
+        raise HTTPException(400, "Ese mes ya está cerrado")
+    pendientes = db.execute(
+        text("""SELECT COUNT(*) FROM asiento
+                 WHERE periodo_id=:p AND fecha BETWEEN :inicio AND :fin AND estado='PENDIENTE'"""),
+        {"p": periodo_id, "inicio": subperiodo["fecha_inicio"], "fin": subperiodo["fecha_fin"]},
+    ).scalar_one()
+    if pendientes:
+        raise HTTPException(400, f"No se puede cerrar: hay {pendientes} asiento(s) pendiente(s) en ese mes")
+    db.execute(
+        text("UPDATE periodo_contable_mes SET estado='CERRADO', cerrado_en=now(), cerrado_por=:u WHERE id=:id"),
+        {"u": user.id, "id": subperiodo["id"]},
+    )
+    registrar(
+        db, user, "periodos", "periodo_contable_mes", "cerrar",
+        registro_id=subperiodo["id"], registro_codigo=f"{periodo['anio']}-{mes:02d}",
+        descripcion=f"Cerró el mes {mes:02d}/{periodo['anio']}",
+        datos_antes={"estado": "ABIERTO"}, datos_despues={"estado": "CERRADO"},
+    )
+    db.commit()
+    return {"periodo_id": periodo_id, "mes": mes, "estado": "CERRADO"}
+
+
+@router.post("/periodos/{periodo_id}/meses/{mes}/abrir", summary="Reabrir un mes del ejercicio")
+def abrir_mes_periodo(
+    periodo_id: int,
+    mes: int,
+    db: Session = Depends(get_db),
+    user: Usuario = Depends(require_permission("periodos", "cerrar")),
+):
+    if mes < 1 or mes > 12:
+        raise HTTPException(400, "El mes debe estar entre 1 y 12")
+    periodo = db.execute(
+        text("SELECT id, anio, estado FROM periodo_contable WHERE id=:id FOR SHARE"), {"id": periodo_id}
+    ).mappings().first()
+    if not periodo:
+        raise HTTPException(404, "Período contable no encontrado")
+    if periodo["estado"] != "ABIERTO":
+        raise HTTPException(400, "Reabra primero el ejercicio anual")
+    subperiodo = db.execute(
+        text("SELECT * FROM periodo_contable_mes WHERE periodo_id=:p AND mes=:m FOR UPDATE"),
+        {"p": periodo_id, "m": mes},
+    ).mappings().first()
+    if not subperiodo:
+        raise HTTPException(404, "El mes no existe dentro del rango del ejercicio")
+    if subperiodo["estado"] == "ABIERTO":
+        raise HTTPException(400, "Ese mes ya está abierto")
+    db.execute(
+        text("UPDATE periodo_contable_mes SET estado='ABIERTO', cerrado_en=NULL, cerrado_por=NULL WHERE id=:id"),
+        {"id": subperiodo["id"]},
+    )
+    registrar(
+        db, user, "periodos", "periodo_contable_mes", "reabrir",
+        registro_id=subperiodo["id"], registro_codigo=f"{periodo['anio']}-{mes:02d}",
+        descripcion=f"Reabrió el mes {mes:02d}/{periodo['anio']}",
+        datos_antes={"estado": "CERRADO"}, datos_despues={"estado": "ABIERTO"},
+    )
+    db.commit()
+    return {"periodo_id": periodo_id, "mes": mes, "estado": "ABIERTO"}
+
+
 @router.post("/periodos/{periodo_id}/abrir", summary="Reabrir un período cerrado")
 def abrir_periodo(
     periodo_id: int,
     db: Session = Depends(get_db),
     user: Usuario = Depends(require_permission("periodos", "cerrar")),
 ):
-    cab = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i"), {"i": periodo_id}).mappings().first()
+    cab = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i FOR UPDATE"), {"i": periodo_id}).mappings().first()
     if not cab:
         raise HTTPException(404, f"Período {periodo_id} no encontrado")
     if cab["estado"] == "ABIERTO":
@@ -285,6 +401,24 @@ def actualizar_sucursal(
 # 3. BITÁCORA DE AUDITORÍA
 # ==========================================================================
 
+@router.get("/auditoria/periodos", summary="Listar períodos disponibles para consultar la auditoría")
+def listar_periodos_auditoria(
+    db: Session = Depends(get_db),
+    user: Usuario = Depends(require_permission("auditoria", "ver")),
+):
+    rows = db.execute(
+        text("""
+        SELECT p.id, p.anio, p.fecha_inicio, p.fecha_fin, p.estado,
+               (SELECT COUNT(*) FROM auditoria a
+                 WHERE (a.fecha >= p.fecha_inicio
+                        AND a.fecha < p.fecha_fin + INTERVAL '1 day')
+                    OR (a.entidad = 'periodo_contable' AND a.registro_id = p.id)) AS total_registros
+          FROM periodo_contable p
+         ORDER BY p.anio DESC
+        """)
+    ).mappings().all()
+    return {"total": len(rows), "periodos": [dict(r) for r in rows]}
+
 @router.get("/auditoria", summary="Consultar la bitácora de auditoría")
 def listar_auditoria(
     db: Session = Depends(get_db),
@@ -295,12 +429,27 @@ def listar_auditoria(
     registro_id: Optional[int] = Query(None),
     desde: Optional[date] = Query(None, description="Desde (YYYY-MM-DD)"),
     hasta: Optional[date] = Query(None, description="Hasta (YYYY-MM-DD)"),
+    periodo_id: Optional[int] = Query(None, description="Limitar al ejercicio contable seleccionado"),
     q: Optional[str] = Query(None, description="Buscar en descripción o código"),
     skip: int = 0,
     limit: int = Query(100, le=500),
     limite: Optional[int] = Query(None, description="Alias de limit"),
 ):
     conds, params = [], {}
+    if periodo_id:
+        periodo = db.execute(
+            text("SELECT fecha_inicio, fecha_fin FROM periodo_contable WHERE id = :id"),
+            {"id": periodo_id},
+        ).mappings().first()
+        if not periodo:
+            raise HTTPException(404, "El período contable no existe")
+        conds.append(
+            "((a.fecha >= :periodo_inicio AND a.fecha < :periodo_fin_exclusivo) "
+            "OR (a.entidad = 'periodo_contable' AND a.registro_id = :periodo_id))"
+        )
+        params["periodo_inicio"] = periodo["fecha_inicio"]
+        params["periodo_fin_exclusivo"] = periodo["fecha_fin"] + timedelta(days=1)
+        params["periodo_id"] = periodo_id
     if modulo:
         conds.append("a.modulo = :m")
         params["m"] = modulo

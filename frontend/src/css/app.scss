@@ -1,24 +1,40 @@
-// OptimaTech: interfaz contable clara, con superficies oscuras de bajo brillo.
+// OptimaTech: paleta verde que acompaña los fondos de ambos temas.
 :root {
   color-scheme: light;
   --opti-page: #f3f6fa;
-  --opti-surface: #ffffff;
-  --opti-surface-raised: #f8fafc;
-  --opti-border: #e3e9f0;
-  --opti-text: #172536;
-  --opti-muted: #718096;
-  --opti-accent-soft: #e6f4f1;
+  --opti-surface: rgba(250, 253, 247, 0.91);
+  --opti-surface-raised: rgba(244, 249, 239, 0.96);
+  --opti-border: rgba(75, 113, 69, 0.22);
+  --opti-text: #203626;
+  --opti-muted: #637864;
+  --opti-accent-soft: #deeed9;
 }
 
 body {
   color: var(--opti-text);
-  background: var(--opti-page);
+  min-height: 100vh;
+  background-color: var(--opti-page);
+  background-image:
+    linear-gradient(rgba(248, 250, 245, 0.34), rgba(248, 250, 245, 0.34)),
+    url('/images/fondo-claro.webp');
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-attachment: fixed;
+}
+
+#q-app,
+.q-layout,
+.q-page-container,
+.q-page,
+.opti-dashboard {
+  background-color: transparent !important;
 }
 
 .opti-header {
-  color: #f4f8fc;
-  background: linear-gradient(105deg, #142a40 0%, #1a3d58 72%, #16685f 100%);
-  box-shadow: 0 3px 14px rgba(11, 27, 43, 0.2);
+  color: #f5fbf2;
+  background: linear-gradient(105deg, #18351f 0%, #285335 68%, #08705a 100%);
+  box-shadow: 0 3px 14px rgba(16, 44, 22, 0.24);
 }
 
 .opti-title {
@@ -33,9 +49,11 @@ body {
   opacity: 0.76;
 }
 
-.opti-drawer {
-  background: var(--opti-surface);
+.opti-drawer,
+.opti-drawer .q-drawer__content {
+  background: rgba(237, 246, 230, 0.95);
   border-color: var(--opti-border) !important;
+  backdrop-filter: blur(14px);
 }
 
 .opti-home {
@@ -80,7 +98,7 @@ body {
 
 .opti-dashboard {
   min-height: 100vh;
-  background: var(--opti-page);
+  background: transparent;
 }
 
 .opti-hero {
@@ -88,8 +106,8 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 16px;
   color: #f7fbff;
-  background: linear-gradient(112deg, #142a40 0%, #1b435b 72%, #167467 100%);
-  box-shadow: 0 12px 28px rgba(20, 42, 64, 0.15);
+  background: linear-gradient(112deg, #1b3a24 0%, #2b5838 70%, #08705a 100%);
+  box-shadow: 0 12px 28px rgba(24, 57, 29, 0.2);
 }
 
 .opti-card {
@@ -97,7 +115,8 @@ body {
   border: 1px solid var(--opti-border);
   border-radius: 13px;
   background: var(--opti-surface);
-  box-shadow: 0 3px 12px rgba(25, 44, 66, 0.045);
+  box-shadow: 0 5px 18px rgba(34, 67, 34, 0.08);
+  backdrop-filter: blur(12px);
 }
 
 .opti-modulo-btn {
@@ -140,9 +159,20 @@ body {
   color: var(--opti-text);
 }
 
+// Only page panels get the glass treatment. Dialogs and inputs stay solid.
+.q-page > .q-card {
+  background: var(--opti-surface);
+  backdrop-filter: blur(12px);
+}
+
+.q-dialog__inner > div,
+.q-menu {
+  background: #fbfdf9;
+}
+
 .q-table thead tr,
 .q-table th {
-  color: #526477;
+  color: #49634b;
   font-weight: 650;
 }
 
@@ -165,42 +195,59 @@ body {
   background: var(--opti-border);
 }
 
-// Dark mode: use layered navy/slate surfaces instead of pure black, with
-// brighter text and quiet borders to keep tables and forms easy to scan.
+// Dark mode uses deep green surfaces with soft text and clear borders.
 .body--dark {
   color-scheme: dark;
   --opti-page: #101720;
-  --opti-surface: #182331;
-  --opti-surface-raised: #202d3c;
-  --opti-border: #2b3a4b;
-  --opti-text: #e6edf5;
-  --opti-muted: #9aaabd;
-  --opti-accent-soft: #183b3b;
-  background: var(--opti-page);
+  --opti-surface: rgba(17, 31, 21, 0.9);
+  --opti-surface-raised: rgba(31, 48, 33, 0.96);
+  --opti-border: rgba(151, 184, 133, 0.23);
+  --opti-text: #e5eee3;
+  --opti-muted: #a8b9a3;
+  --opti-accent-soft: rgba(57, 94, 53, 0.65);
+  background-color: var(--opti-page);
+  background-image:
+    linear-gradient(rgba(8, 14, 7, 0.42), rgba(8, 14, 7, 0.42)),
+    url('/images/fondo-oscuro.webp');
   color: var(--opti-text);
+}
+
+body.body--dark {
+  background-color: var(--opti-page) !important;
+  background-image:
+    linear-gradient(rgba(8, 14, 7, 0.28), rgba(8, 14, 7, 0.28)),
+    url('/images/fondo-oscuro.webp') !important;
+}
+
+body.body--light {
+  background-color: var(--opti-page) !important;
+  background-image:
+    linear-gradient(rgba(248, 250, 245, 0.22), rgba(248, 250, 245, 0.22)),
+    url('/images/fondo-claro.webp') !important;
 }
 
 .body--dark .q-layout,
 .body--dark .q-page-container,
 .body--dark .q-page {
-  background: var(--opti-page);
+  background-color: transparent !important;
   color: var(--opti-text);
 }
 
 .body--dark .opti-header {
-  background: linear-gradient(105deg, #111c29 0%, #172b3b 72%, #16483f 100%);
-  box-shadow: 0 3px 16px rgba(0, 0, 0, 0.28);
+  background: linear-gradient(105deg, #0e2013 0%, #1c3a23 68%, #075543 100%);
+  box-shadow: 0 3px 16px rgba(0, 0, 0, 0.34);
 }
 
 .body--dark .opti-drawer,
 .body--dark .q-drawer__content {
-  background: #141e2a;
+  background: rgba(12, 25, 16, 0.96);
   border-color: var(--opti-border) !important;
+  backdrop-filter: blur(14px);
 }
 
 .body--dark .opti-drawer .q-item,
 .body--dark .opti-home {
-  color: #dce6f0;
+  color: #e1ebdd;
 }
 
 .body--dark .opti-drawer .q-item__section--avatar,
@@ -210,20 +257,20 @@ body {
 }
 
 .body--dark .menu-active {
-  background: #1b3a3a;
-  color: #7ed8c8 !important;
+  background: rgba(64, 112, 63, 0.42);
+  color: #b6e3a6 !important;
 }
 
 .body--dark .menu-active .q-item__section--avatar {
-  color: #7ed8c8;
+  color: #b6e3a6;
 }
 
 .body--dark .opti-dashboard {
-  background: var(--opti-page);
+  background: transparent;
 }
 
 .body--dark .opti-hero {
-  background: linear-gradient(112deg, #182b3d 0%, #1b3748 72%, #155348 100%);
+  background: linear-gradient(112deg, #152b1b 0%, #25482c 70%, #075543 100%);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
 }
 
@@ -235,6 +282,16 @@ body {
   border-color: var(--opti-border);
   background: var(--opti-surface);
   color: var(--opti-text);
+}
+
+.body--dark .q-page > .q-card {
+  background: rgba(15, 29, 19, 0.82);
+  backdrop-filter: blur(12px);
+}
+
+.body--dark .q-dialog__inner > div,
+.body--dark .q-menu {
+  background: #17251a;
 }
 
 .body--dark .opti-card {
@@ -258,16 +315,16 @@ body {
 .body--dark .q-table td,
 .body--dark .q-table__bottom,
 .body--dark .q-table__top {
-  background: var(--opti-surface);
+  background: rgba(18, 32, 21, 0.96);
   color: var(--opti-text);
 }
 
 .body--dark .q-table th {
-  color: #b9c8d8;
+  color: #bfd0b9;
 }
 
 .body--dark .q-table tbody tr:hover {
-  background: #202d3c;
+  background: #263c29;
 }
 
 .body--dark .q-field__control,
@@ -281,7 +338,7 @@ body {
 }
 
 .body--dark .q-field--outlined .q-field__control:before {
-  border-color: #3a4a5d;
+  border-color: #405a42;
 }
 
 .body--dark .q-field--outlined.q-field--highlighted .q-field__control:after {
@@ -329,6 +386,11 @@ body {
 }
 
 @media print {
+  body {
+    background: #fff !important;
+    background-image: none !important;
+  }
+
   .q-drawer,
   .q-header,
   .q-btn,

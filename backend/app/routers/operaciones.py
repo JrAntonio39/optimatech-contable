@@ -1,7 +1,8 @@
-"""Facturación, compras y planillas: documentos auxiliares que generan asientos pendientes."""
+"""Facturas de venta se contabilizan al emitir; compras y planillas requieren aprobación."""
 
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
+import json
 import re
 from typing import Optional
 
@@ -14,6 +15,7 @@ from app.database import get_db
 from app.models.auth import Usuario
 from app.routers.auth import require_permission
 from app.services.auditoria import registrar
+from app.services.periodos import resolver_periodo_fecha, validar_periodo_fecha
 
 router = APIRouter(prefix="/api", tags=["Operaciones"])
 CENT = Decimal("0.01")
@@ -31,14 +33,7 @@ def money(value) -> Decimal:
 
 
 def check_period(db: Session, period_id: int, day: date):
-    period = db.execute(text("SELECT * FROM periodo_contable WHERE id=:id"), {"id": period_id}).mappings().first()
-    if not period:
-        raise HTTPException(400, "El período contable no existe")
-    if period["estado"] != "ABIERTO":
-        raise HTTPException(400, "El período contable está cerrado")
-    if not period["fecha_inicio"] <= day <= period["fecha_fin"]:
-        raise HTTPException(400, "La fecha del documento está fuera del período seleccionado")
-    return period
+    return validar_periodo_fecha(db, period_id, day)
 
 
 def check_leaf_account(db: Session, code: str, label: str):
@@ -55,7 +50,8 @@ def next_journal_code(db: Session, year: int) -> tuple[str, int]:
 
 
 def create_pending_journal(db: Session, user: Usuario, *, day: date, concept: str, period_id: int,
-                           branch_id: Optional[int], lines: list[dict], module: str, doc_id: int, doc_code: str):
+                           branch_id: Optional[int], lines: list[dict], module: str, doc_id: int, doc_code: str,
+                           requiere_aprobacion: bool = True):
     period = check_period(db, period_id, day)
     debit = money(sum((Decimal(str(x["debe"])) for x in lines), Decimal(0)))
     credit = money(sum((Decimal(str(x["haber"])) for x in lines), Decimal(0)))
@@ -64,18 +60,23 @@ def create_pending_journal(db: Session, user: Usuario, *, day: date, concept: st
     for line in lines:
         check_leaf_account(db, line["cuenta_codigo"], "Asiento")
     code, journal_id = next_journal_code(db, period["anio"])
+    estado = "PENDIENTE" if requiere_aprobacion else "VIGENTE"
     db.execute(text("""INSERT INTO asiento
-        (id,codigo,fecha,concepto,tipo,periodo_id,sucursal_id,estado,creado_por)
-        VALUES (:id,:c,:f,:co,'DIARIO',:p,:s,'PENDIENTE',:u)"""),
-        {"id": journal_id, "c": code, "f": day, "co": concept, "p": period_id, "s": branch_id, "u": user.id})
+        (id,codigo,fecha,concepto,tipo,periodo_id,sucursal_id,estado,creado_por,aprobado_por,aprobado_en)
+        VALUES (:id,:c,:f,:co,'DIARIO',:p,:s,:estado,:u,NULL,NULL)"""),
+        {"id": journal_id, "c": code, "f": day, "co": concept, "p": period_id,
+         "s": branch_id, "u": user.id, "estado": estado})
     for line in lines:
         db.execute(text("""INSERT INTO detalle_asiento
             (asiento_id,cuenta_codigo,debe,haber,descripcion)
             VALUES (:a,:c,:d,:h,:desc)"""),
             {"a": journal_id, "c": line["cuenta_codigo"], "d": line["debe"], "h": line["haber"], "desc": line.get("descripcion")})
-    registrar(db, user, module, module[:-1] if module.endswith("s") else module, "enviar_a_aprobacion",
+    registrar(db, user, module, module[:-1] if module.endswith("s") else module,
+              "enviar_a_aprobacion" if requiere_aprobacion else "contabilizar",
               registro_id=doc_id, registro_codigo=doc_code,
-              datos_despues={"estado": "PENDIENTE", "asiento_id": journal_id, "asiento_codigo": code})
+              descripcion=(f"Documento {doc_code} enviado a aprobación contable"
+                           if requiere_aprobacion else f"Documento {doc_code} contabilizado automáticamente"),
+              datos_despues={"estado": estado, "asiento_id": journal_id, "asiento_codigo": code})
     return journal_id, code
 
 
@@ -306,7 +307,7 @@ class InvoiceIn(BaseModel):
     fecha: date
     cliente_id: int
     sucursal_id: int
-    periodo_id: int
+    periodo_id: Optional[int] = None
     condicion_operacion: str = "CONTADO"
     forma_pago: Optional[str] = None
     plazo_pago: Optional[int] = Field(None, ge=1, le=365)
@@ -331,7 +332,7 @@ class PurchaseIn(BaseModel):
     fecha: date
     proveedor_id: int
     sucursal_id: int
-    periodo_id: int
+    periodo_id: Optional[int] = None
     detalles: list[PurchaseLineIn] = Field(..., min_length=1)
 
     @field_validator("numero", mode="before")
@@ -404,13 +405,13 @@ class PayrollIn(BaseModel):
     periodo: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     fecha_pago: date
     sucursal_id: int
-    periodo_id: int
+    periodo_id: Optional[int] = None
     detalles: list[PayrollLineIn] = Field(..., min_length=1)
 
 
 class PayrollPaymentIn(BaseModel):
     fecha_pago: date
-    periodo_id: int
+    periodo_id: Optional[int] = None
     cuenta_pago_codigo: str = Field(..., min_length=1, max_length=20)
 
 
@@ -531,7 +532,8 @@ def invoices(db: Session = Depends(get_db), user: Usuario = Depends(require_perm
       FROM factura f JOIN cliente c ON c.id=f.cliente_id
       LEFT JOIN asiento a ON a.id=f.asiento_id
       LEFT JOIN factura_detalle d ON d.factura_id=f.id
-      WHERE (:desde IS NULL OR f.fecha>=:desde) AND (:hasta IS NULL OR f.fecha<=:hasta)
+      WHERE (CAST(:desde AS DATE) IS NULL OR f.fecha>=CAST(:desde AS DATE))
+        AND (CAST(:hasta AS DATE) IS NULL OR f.fecha<=CAST(:hasta AS DATE))
       GROUP BY f.id,c.nombre,a.estado ORDER BY f.fecha DESC,f.id DESC"""), {"desde":desde,"hasta":hasta}).mappings().all()
     return {"facturas":[dict(r) for r in rows]}
 
@@ -584,6 +586,27 @@ def invoice_detail(doc_id: int, db: Session = Depends(get_db),
     exenta = money(sum((line["importe"] for line in lineas if line["tipo_venta"] == "EXENTA"), Decimal("0.00")))
     no_sujeta = money(sum((line["importe"] for line in lineas if line["tipo_venta"] == "NO_SUJETA"), Decimal("0.00")))
     iva = money(gravada * IVA)
+    qr_payload = json.dumps({
+        "sistema": "OptimaTech",
+        "modo": "SIMULACION_NO_VALIDO_ANTE_HACIENDA",
+        "documento": doc["numero"],
+        "tipo": doc["tipo_dte"],
+        "fecha": str(doc["fecha"]),
+        "emisor_nit": doc["emisor_nit"],
+        "cliente_nit": doc["cliente_nit"],
+        "total_usd": str(subtotal + iva),
+    }, ensure_ascii=False, separators=(",", ":"))
+    qr_svg = None
+    try:
+        import qrcode
+        from qrcode.image.svg import SvgPathImage
+        qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=5, border=2)
+        qr.add_data(qr_payload)
+        qr.make(fit=True)
+        svg = qr.make_image(image_factory=SvgPathImage).to_string(encoding="utf-8")
+        qr_svg = svg.decode("utf-8")
+    except ImportError as exc:
+        raise HTTPException(503, "No está instalada la dependencia qrcode. Actualiza backend/requirements.txt y reinicia la API.") from exc
     return {
         "factura": dict(doc),
         "detalles": lineas,
@@ -594,6 +617,7 @@ def invoice_detail(doc_id: int, db: Session = Depends(get_db),
         "iva": iva,
         "total": subtotal + iva,
         "representacion_interna": True,
+        "qr_svg": qr_svg,
     }
 
 
@@ -610,7 +634,8 @@ def create_invoice(data: InvoiceIn, db: Session = Depends(get_db), user: Usuario
         raise HTTPException(400, "Seleccione cómo se realiza o realizará el pago")
     if data.forma_pago not in ("EFECTIVO", "TARJETA", "TRANSFERENCIA", "CHEQUE"):
         raise HTTPException(400, "Forma de pago inválida")
-    check_period(db,data.periodo_id,data.fecha)
+    periodo = resolver_periodo_fecha(db, data.fecha, data.periodo_id)
+    periodo_id = periodo["id"]
     client=db.execute(text("SELECT * FROM cliente WHERE id=:i AND estado='ACTIVO'"),{"i":data.cliente_id}).mappings().first()
     if not client: raise HTTPException(400,"Cliente inexistente o inactivo")
     if data.tipo_dte == "CCF" and not client["contribuyente_iva"]:
@@ -642,7 +667,10 @@ def create_invoice(data: InvoiceIn, db: Session = Depends(get_db), user: Usuario
                 {"codigo": line.producto_codigo}).mappings().first()
             if not producto:
                 raise HTTPException(400, f"El producto o servicio {line.producto_codigo} ya no está disponible")
-            cuenta_codigo = producto["cuenta_ingreso_codigo"]
+            # El producto propone una cuenta inicial desde el formulario; una
+            # cuenta elegida manualmente después debe prevalecer al guardar.
+            if not cuenta_codigo:
+                cuenta_codigo = producto["cuenta_ingreso_codigo"]
         if not cuenta_codigo.startswith("5."):
             raise HTTPException(400, "Las líneas de una factura deben usar cuentas de ingreso (clase 5)")
         check_leaf_account(db,cuenta_codigo,"Ingreso")
@@ -652,7 +680,7 @@ def create_invoice(data: InvoiceIn, db: Session = Depends(get_db), user: Usuario
           condicion_operacion,forma_pago,plazo_pago,cuenta_pago_codigo,nota_remision_numero,nota_remision_fecha,estado,creado_por)
           VALUES(:n,:t,:f,:c,:s,:p,:cond,:forma,:plazo,:cuenta_pago,:nota_numero,:nota_fecha,'BORRADOR',:u) RETURNING id"""),
           {"n":data.numero.strip(),"t":data.tipo_dte,"f":data.fecha,"c":data.cliente_id,"s":data.sucursal_id,
-           "p":data.periodo_id,"cond":data.condicion_operacion,"forma":data.forma_pago,"plazo":data.plazo_pago,
+           "p":periodo_id,"cond":data.condicion_operacion,"forma":data.forma_pago,"plazo":data.plazo_pago,
            "cuenta_pago":data.cuenta_pago_codigo,"nota_numero":data.nota_remision_numero,
            "nota_fecha":data.nota_remision_fecha,"u":user.id}).scalar_one()
         for line, cuenta_codigo in lineas_validadas:
@@ -709,7 +737,7 @@ def delete_draft_invoice(
 
 
 @router.post("/facturas/{doc_id}/enviar")
-def send_invoice(doc_id:int,db:Session=Depends(get_db),user:Usuario=Depends(require_permission("facturas","aprobar"))):
+def send_invoice(doc_id:int,db:Session=Depends(get_db),user:Usuario=Depends(require_permission("facturas","crear"))):
     doc=db.execute(text("SELECT f.* FROM factura f WHERE f.id=:i FOR UPDATE"),{"i":doc_id}).mappings().first()
     if not doc: raise HTTPException(404,"Factura no encontrada")
     if doc["estado"]!="BORRADOR": raise HTTPException(409,"Solo se envían facturas en borrador")
@@ -750,12 +778,12 @@ def send_invoice(doc_id:int,db:Session=Depends(get_db),user:Usuario=Depends(requ
     for line in lines: journal.append({"cuenta_codigo":line["cuenta_ingreso_codigo"],"debe":0,"haber":money(line["cantidad"]*line["precio_unitario"]),"descripcion":line["descripcion"]})
     journal.append({"cuenta_codigo":"2.1.10.01","debe":0,"haber":iva,"descripcion":"IVA débito fiscal 13%"})
     try:
-        jid,jcode=create_pending_journal(db,user,day=doc["fecha"],concept=f"Factura {doc['numero']} - {doc['tipo_dte']}",period_id=doc["periodo_id"],branch_id=doc["sucursal_id"],lines=journal,module="facturas",doc_id=doc_id,doc_code=doc["numero"])
-        db.execute(text("UPDATE factura SET estado='PENDIENTE',asiento_id=:a,aprobado_por=:u,aprobado_en=:d WHERE id=:i"),{"a":jid,"u":user.id,"d":datetime.utcnow(),"i":doc_id})
+        jid,jcode=create_pending_journal(db,user,day=doc["fecha"],concept=f"Factura {doc['numero']} - {doc['tipo_dte']}",period_id=doc["periodo_id"],branch_id=doc["sucursal_id"],lines=journal,module="facturas",doc_id=doc_id,doc_code=doc["numero"],requiere_aprobacion=False)
+        db.execute(text("UPDATE factura SET estado='VIGENTE',asiento_id=:a,aprobado_por=NULL,aprobado_en=NULL WHERE id=:i"),{"a":jid,"i":doc_id})
         db.commit()
     except Exception:
         db.rollback(); raise
-    return {"estado":"PENDIENTE","asiento_id":jid,"asiento_codigo":jcode,"subtotal":str(subtotal),"iva":str(iva),"total":str(total),"msg":"Factura enviada; falta aprobar el asiento en Control"}
+    return {"estado":"VIGENTE","asiento_id":jid,"asiento_codigo":jcode,"subtotal":str(subtotal),"iva":str(iva),"total":str(total),"msg":"Factura emitida y contabilizada; no requiere aprobación adicional"}
 
 
 @router.get("/proveedores")
@@ -848,10 +876,39 @@ def purchases(db:Session=Depends(get_db),user:Usuario=Depends(require_permission
     return {"compras":[dict(r) for r in rows]}
 
 
+@router.get("/compras/{doc_id}")
+def purchase_detail(doc_id: int, db: Session = Depends(get_db), user: Usuario = Depends(require_permission("compras", "ver"))):
+    doc = db.execute(text("""SELECT c.id,c.numero,c.tipo_doc,c.fecha,c.periodo_id,c.sucursal_id,s.nombre sucursal,
+      p.codigo proveedor_codigo,p.nombre proveedor,a.estado asiento_estado,
+      CASE WHEN a.estado='VIGENTE' THEN 'VIGENTE'
+           WHEN a.estado='PENDIENTE' THEN 'PENDIENTE'
+           WHEN a.estado='RECHAZADO' THEN 'RECHAZADO'
+           WHEN a.estado='ANULADO' THEN 'ANULADA' ELSE c.estado END estado
+      FROM compra c JOIN proveedor p ON p.id=c.proveedor_id JOIN sucursal s ON s.id=c.sucursal_id
+      LEFT JOIN asiento a ON a.id=c.asiento_id WHERE c.id=:id"""), {"id": doc_id}).mappings().first()
+    if not doc:
+        raise HTTPException(404, "Compra no encontrada")
+    rows = db.execute(text("""SELECT descripcion,cantidad,precio_unitario,cuenta_activo_codigo,tipo_iva
+      FROM compra_detalle WHERE compra_id=:id ORDER BY id"""), {"id": doc_id}).mappings().all()
+    detalles = []
+    subtotal = Decimal("0.00")
+    base_gravada = Decimal("0.00")
+    for row in rows:
+        importe = money(row["cantidad"] * row["precio_unitario"])
+        subtotal += importe
+        if row["tipo_iva"] == "GRAVADA":
+            base_gravada += importe
+        detalles.append({**dict(row), "importe": importe})
+    subtotal = money(subtotal)
+    iva = money(base_gravada * IVA)
+    return {"compra": dict(doc), "detalles": detalles, "subtotal": subtotal, "iva": iva, "total": subtotal + iva}
+
+
 @router.post("/compras",status_code=201)
 def create_purchase(data:PurchaseIn,db:Session=Depends(get_db),user:Usuario=Depends(require_permission("compras","crear"))):
     if data.tipo_doc not in ("CCF","FCON","TICKET"): raise HTTPException(400,"Tipo de documento no admitido")
-    check_period(db,data.periodo_id,data.fecha)
+    periodo = resolver_periodo_fecha(db, data.fecha, data.periodo_id)
+    periodo_id = periodo["id"]
     if not db.execute(text("SELECT 1 FROM proveedor WHERE id=:i AND estado='ACTIVO'"),{"i":data.proveedor_id}).first(): raise HTTPException(400,"Proveedor inexistente o inactivo")
     if not db.execute(text("SELECT 1 FROM sucursal WHERE id=:i"),{"i":data.sucursal_id}).first(): raise HTTPException(400,"Sucursal inexistente")
     if data.numero:
@@ -867,7 +924,7 @@ def create_purchase(data:PurchaseIn,db:Session=Depends(get_db),user:Usuario=Depe
     for line in data.detalles: check_leaf_account(db,line.cuenta_codigo,"Activo o gasto")
     try:
         cid=db.execute(text("INSERT INTO compra(numero,tipo_doc,fecha,proveedor_id,sucursal_id,periodo_id,estado,creado_por) VALUES(:n,:t,:f,:p,:s,:r,'BORRADOR',:u) RETURNING id"),
-        {"n":numero,"t":data.tipo_doc,"f":data.fecha,"p":data.proveedor_id,"s":data.sucursal_id,"r":data.periodo_id,"u":user.id}).scalar_one()
+        {"n":numero,"t":data.tipo_doc,"f":data.fecha,"p":data.proveedor_id,"s":data.sucursal_id,"r":periodo_id,"u":user.id}).scalar_one()
         for line in data.detalles: db.execute(text("INSERT INTO compra_detalle(compra_id,descripcion,cantidad,precio_unitario,cuenta_activo_codigo,tipo_iva) VALUES(:c,:d,:q,:p,:a,:iva)"),{"c":cid,"d":line.descripcion.strip(),"q":line.cantidad,"p":line.precio_unitario,"a":line.cuenta_codigo,"iva":line.tipo_iva})
         registrar(db,user,"compras","compra","crear",registro_id=cid,registro_codigo=numero,datos_despues={"estado":"BORRADOR","tipo":data.tipo_doc}); db.commit()
     except Exception:
@@ -1029,7 +1086,8 @@ def payroll_detail(doc_id:int,db:Session=Depends(get_db),user:Usuario=Depends(re
 
 @router.post("/planillas",status_code=201)
 def create_payroll(data:PayrollIn,db:Session=Depends(get_db),user:Usuario=Depends(require_permission("planilla","crear"))):
-    check_period(db,data.periodo_id,data.fecha_pago)
+    periodo_contable = resolver_periodo_fecha(db, data.fecha_pago, data.periodo_id)
+    periodo_id = periodo_contable["id"]
     if data.periodo != data.fecha_pago.strftime("%Y-%m"): raise HTTPException(400,"El período YYYY-MM debe coincidir con la fecha de pago")
     if not db.execute(text("SELECT 1 FROM sucursal WHERE id=:id"),{"id":data.sucursal_id}).first():
         raise HTTPException(400,"La sucursal seleccionada no existe")
@@ -1066,7 +1124,7 @@ def create_payroll(data:PayrollIn,db:Session=Depends(get_db),user:Usuario=Depend
     if db.execute(text("SELECT 1 FROM planilla WHERE codigo=:c"),{"c":code}).first(): raise HTTPException(409,"El código de planilla ya existe")
     try:
         pid=db.execute(text("INSERT INTO planilla(codigo,periodo,fecha_pago,sucursal_id,tipo,estado,periodo_id,creado_por) VALUES(:c,:p,:f,:s,'MENSUAL','BORRADOR',:r,:u) RETURNING id"),
-          {"c":code,"p":data.periodo,"f":data.fecha_pago,"s":data.sucursal_id,"r":data.periodo_id,"u":user.id}).scalar_one()
+          {"c":code,"p":data.periodo,"f":data.fecha_pago,"s":data.sucursal_id,"r":periodo_id,"u":user.id}).scalar_one()
         for line in data.detalles:
             gross=money(Decimal(str(by_id[line.empleado_id]["salario_base"]))*line.dias_trabajados/30 + line.horas_extra + line.bonificaciones + line.comisiones)
             deductions=sum((money(getattr(line,k)) for k in ("deduccion_isss","deduccion_afp","deduccion_renta","otras_deducciones")),Decimal(0))
@@ -1132,9 +1190,8 @@ def pay_payroll(doc_id: int, data: PayrollPaymentIn, db: Session = Depends(get_d
         raise HTTPException(409, "Solo se puede pagar una planilla ya contabilizada")
     if db.execute(text("SELECT 1 FROM planilla_pago WHERE planilla_id=:i AND estado IN ('PENDIENTE','PAGADA')"), {"i": doc_id}).first():
         raise HTTPException(409, "Esta planilla ya tiene un pago registrado")
-    check_period(db, data.periodo_id, data.fecha_pago)
-    if not doc["periodo"].startswith(data.fecha_pago.strftime("%Y-%m")):
-        raise HTTPException(400, "La fecha del pago debe estar dentro del mes de la planilla")
+    periodo_contable = resolver_periodo_fecha(db, data.fecha_pago, data.periodo_id)
+    periodo_id = periodo_contable["id"]
     if not data.cuenta_pago_codigo.startswith(("1.1.1.", "1.1.2.")):
         raise HTTPException(400, "Seleccione una cuenta hoja de caja o bancos")
     check_leaf_account(db, data.cuenta_pago_codigo, "Cuenta de pago")
@@ -1149,7 +1206,7 @@ def pay_payroll(doc_id: int, data: PayrollPaymentIn, db: Session = Depends(get_d
     try:
         jid, jcode = create_pending_journal(
             db, user, day=data.fecha_pago, concept=f"Pago de planilla {doc['codigo']} - {doc['periodo']}",
-            period_id=data.periodo_id, branch_id=doc["sucursal_id"],
+            period_id=periodo_id, branch_id=doc["sucursal_id"],
             lines=[
                 {"cuenta_codigo": "2.1.4.03", "debe": net, "haber": 0, "descripcion": f"Pago salarios {doc['periodo']}"},
                 {"cuenta_codigo": data.cuenta_pago_codigo, "debe": 0, "haber": net, "descripcion": f"Desembolso planilla {doc['codigo']}"},
@@ -1158,7 +1215,7 @@ def pay_payroll(doc_id: int, data: PayrollPaymentIn, db: Session = Depends(get_d
         db.execute(text("""INSERT INTO planilla_pago
           (planilla_id,asiento_id,fecha_pago,periodo_id,cuenta_pago_codigo,monto,creado_por)
           VALUES(:p,:a,:f,:r,:c,:m,:u)"""),
-          {"p": doc_id, "a": jid, "f": data.fecha_pago, "r": data.periodo_id,
+          {"p": doc_id, "a": jid, "f": data.fecha_pago, "r": periodo_id,
            "c": data.cuenta_pago_codigo, "m": net, "u": user.id})
         registrar(db, user, "planilla", "planilla_pago", "enviar_a_aprobacion",
                   registro_id=doc_id, registro_codigo=doc["codigo"],

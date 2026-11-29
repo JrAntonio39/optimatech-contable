@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models.auth import Usuario
 from app.routers.auth import require_permission
 from app.services.auditoria import registrar
+from app.services.periodos import resolver_periodo_fecha, validar_periodo_fecha
 
 router = APIRouter(prefix="/api/asientos", tags=["Asientos"])
 
@@ -28,7 +29,7 @@ class AsientoCreate(BaseModel):
     fecha: date
     concepto: str = Field(..., min_length=3)
     tipo: str = Field("DIARIO")
-    periodo_id: int
+    periodo_id: Optional[int] = None
     sucursal_id: Optional[int] = None
     detalles: list[LineaIn]
 
@@ -36,7 +37,7 @@ class AsientoCreate(BaseModel):
 class AnulacionIn(BaseModel):
     motivo: str = Field(..., min_length=5, max_length=500)
     fecha_reversion: date
-    periodo_id: int
+    periodo_id: Optional[int] = None
 
 
 def _totales(detalles):
@@ -184,6 +185,7 @@ def eliminar_asiento(
     if asiento["estado"] != "PENDIENTE":
         raise HTTPException(409, "Solo se pueden eliminar asientos pendientes; los contabilizados se corrigen mediante anulación.")
 
+    validar_periodo_fecha(db, asiento["periodo_id"], asiento["fecha"])
     # Asientos creados desde facturas, compras o planillas se gestionan desde su módulo.
     for tabla, etiqueta in (("factura", "factura"), ("compra", "compra"), ("planilla", "planilla")):
         if db.execute(text(f"SELECT 1 FROM {tabla} WHERE asiento_id=:id LIMIT 1"), {"id": asiento_id}).first():
@@ -214,7 +216,7 @@ def eliminar_asiento(
     return Response(status_code=204)
 
 
-@router.post("", status_code=201, summary="Registrar un asiento (valida partida doble)")
+@router.post("", status_code=201, summary="Registrar asiento: DIARIO se contabiliza al guardar; apertura, ajuste y cierre requieren aprobación")
 def crear_asiento(
     data: AsientoCreate,
     db: Session = Depends(get_db),
@@ -225,13 +227,8 @@ def crear_asiento(
     if len(data.detalles) < 2:
         raise HTTPException(400, "El asiento necesita al menos 2 líneas")
 
-    per = db.execute(text("SELECT * FROM periodo_contable WHERE id=:i"), {"i": data.periodo_id}).mappings().first()
-    if not per:
-        raise HTTPException(400, f"Periodo {data.periodo_id} no existe")
-    if per["estado"] == "CERRADO":
-        raise HTTPException(400, f"El periodo {per['anio']} está CERRADO, no admite asientos")
-    if not (per["fecha_inicio"] <= data.fecha <= per["fecha_fin"]):
-        raise HTTPException(400, f"La fecha {data.fecha} está fuera del periodo {per['anio']} ({per['fecha_inicio']} a {per['fecha_fin']})")
+    per = resolver_periodo_fecha(db, data.fecha, data.periodo_id)
+    periodo_id = per["id"]
 
     if data.sucursal_id:
         suc = db.execute(text("SELECT id FROM sucursal WHERE id=:i"), {"i": data.sucursal_id}).first()
@@ -239,7 +236,7 @@ def crear_asiento(
             raise HTTPException(400, f"Sucursal {data.sucursal_id} no existe")
 
     if data.tipo == "APERTURA":
-        ya = db.execute(text("SELECT 1 FROM asiento WHERE tipo='APERTURA' AND periodo_id=:p AND estado IN ('PENDIENTE','VIGENTE')"), {"p": data.periodo_id}).first()
+        ya = db.execute(text("SELECT 1 FROM asiento WHERE tipo='APERTURA' AND periodo_id=:p AND estado IN ('PENDIENTE','VIGENTE')"), {"p": periodo_id}).first()
         if ya:
             raise HTTPException(409, "Ya existe un asiento de APERTURA vigente en este periodo")
 
@@ -264,11 +261,16 @@ def crear_asiento(
 
     nxt = db.execute(text("SELECT COALESCE(MAX(id),0)+1 AS n FROM asiento")).mappings().first()["n"]
     codigo = f"AST-{per['anio']}-{int(nxt):04d}"
+    requiere_aprobacion = data.tipo != "DIARIO"
+    estado_inicial = "PENDIENTE" if requiere_aprobacion else "VIGENTE"
 
     try:
         res = db.execute(
-            text("INSERT INTO asiento (codigo, fecha, concepto, tipo, periodo_id, sucursal_id, estado, creado_por) VALUES (:c,:f,:co,:t,:p,:s,'PENDIENTE',:u) RETURNING id"),
-            {"c": codigo, "f": data.fecha, "co": data.concepto.strip(), "t": data.tipo, "p": data.periodo_id, "s": data.sucursal_id, "u": user.id},
+            text("""INSERT INTO asiento
+                (codigo, fecha, concepto, tipo, periodo_id, sucursal_id, estado, creado_por, aprobado_por, aprobado_en)
+                VALUES (:c,:f,:co,:t,:p,:s,:estado,:u,NULL,NULL) RETURNING id"""),
+            {"c": codigo, "f": data.fecha, "co": data.concepto.strip(), "t": data.tipo,
+             "p": periodo_id, "s": data.sucursal_id, "u": user.id, "estado": estado_inicial},
         )
         nuevo_id = res.mappings().first()["id"]
         for lin in data.detalles:
@@ -279,7 +281,9 @@ def crear_asiento(
         registrar(
             db, user, "asientos", "asiento", "crear", registro_id=nuevo_id,
             registro_codigo=codigo,
-            datos_despues={"codigo": codigo, "estado": "PENDIENTE", "debe": debe, "haber": haber},
+            descripcion=(f"Registró el asiento {codigo}; se contabilizó automáticamente"
+                         if not requiere_aprobacion else f"Registró el asiento {codigo} para aprobación"),
+            datos_despues={"codigo": codigo, "estado": estado_inicial, "debe": debe, "haber": haber},
         )
         db.commit()
     except HTTPException:
@@ -289,10 +293,11 @@ def crear_asiento(
         raise HTTPException(500, f"No se pudo guardar el asiento: {e}")
 
     respuesta = detalle_asiento(nuevo_id, db)
-    respuesta["estado"] = "PENDIENTE"
+    respuesta["estado"] = estado_inicial
     respuesta["msg"] = (
-        f"Asiento {codigo} registrado como PENDIENTE. "
-        "Requiere aprobación de un contador para contabilizarse."
+        f"Asiento {codigo} contabilizado. No requiere aprobación adicional."
+        if not requiere_aprobacion else
+        f"Asiento {codigo} registrado como PENDIENTE. Requiere aprobación para contabilizarse."
     )
     return respuesta
 
@@ -303,11 +308,12 @@ def aprobar_asiento(
     db: Session = Depends(get_db),
     user: Usuario = Depends(require_permission("asientos", "aprobar")),
 ):
-    row = db.execute(text("SELECT id, codigo, estado FROM asiento WHERE id=:id FOR UPDATE"), {"id": asiento_id}).mappings().first()
+    row = db.execute(text("SELECT id, codigo, estado, periodo_id, fecha FROM asiento WHERE id=:id FOR UPDATE"), {"id": asiento_id}).mappings().first()
     if not row:
         raise HTTPException(404, "Asiento no encontrado")
     if row["estado"] != "PENDIENTE":
         raise HTTPException(409, "Solo se pueden aprobar asientos pendientes")
+    validar_periodo_fecha(db, row["periodo_id"], row["fecha"])
     tot = db.execute(
         text("SELECT COALESCE(SUM(debe),0) debe, COALESCE(SUM(haber),0) haber FROM detalle_asiento WHERE asiento_id=:id"),
         {"id": asiento_id},
@@ -368,7 +374,7 @@ def rechazar_asiento(
     user: Usuario = Depends(require_permission("asientos", "aprobar")),
 ):
     original = db.execute(
-        text("SELECT id,codigo,concepto,estado FROM asiento WHERE id=:id FOR UPDATE"),
+        text("SELECT id,codigo,concepto,estado,periodo_id,fecha FROM asiento WHERE id=:id FOR UPDATE"),
         {"id": asiento_id},
     ).mappings().first()
     if not original:
@@ -376,6 +382,7 @@ def rechazar_asiento(
     if original["estado"] != "PENDIENTE":
         raise HTTPException(409, "Solo se pueden rechazar asientos pendientes; los vigentes se anulan con una reversión")
 
+    validar_periodo_fecha(db, original["periodo_id"], original["fecha"])
     motivo = data.motivo.strip()
     if len(motivo) < 5:
         raise HTTPException(400, "Escriba un motivo de rechazo de al menos 5 caracteres")
@@ -447,12 +454,8 @@ def anular_asiento(
         raise HTTPException(404, "Asiento no encontrado")
     if original["estado"] != "VIGENTE":
         raise HTTPException(409, "Solo se pueden anular asientos vigentes")
-    periodo = db.execute(
-        text("SELECT id, anio, fecha_inicio, fecha_fin FROM periodo_contable WHERE id=:id AND estado='ABIERTO'"),
-        {"id": data.periodo_id},
-    ).mappings().first()
-    if not periodo or not (periodo["fecha_inicio"] <= data.fecha_reversion <= periodo["fecha_fin"]):
-        raise HTTPException(400, "La fecha de reversión debe estar dentro de un período abierto")
+    periodo = resolver_periodo_fecha(db, data.fecha_reversion, data.periodo_id)
+    periodo_id = periodo["id"]
 
     lineas = db.execute(
         text("SELECT cuenta_codigo, debe, haber, descripcion FROM detalle_asiento WHERE asiento_id=:id ORDER BY id"),
@@ -472,7 +475,7 @@ def anular_asiento(
             """),
             {"codigo": codigo, "fecha": data.fecha_reversion,
              "concepto": f"Reversión de {original['codigo']}: {data.motivo.strip()}",
-             "periodo": data.periodo_id, "sucursal": original["sucursal_id"],
+             "periodo": periodo_id, "sucursal": original["sucursal_id"],
              "usuario": user.id, "ahora": datetime.utcnow(), "original": asiento_id},
         ).mappings().first()
         reversal_id = nuevo["id"]

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -18,7 +18,22 @@ class CuentaCreate(BaseModel):
 
     nombre: str = Field(..., max_length=150)
     naturaleza: str = Field(..., description="Deudora | Acreedora | Deudora o Acreedora")
-    codigo_padre: str = Field(..., min_length=3, max_length=20)
+    codigo_padre: str | None = Field(None, min_length=3, max_length=20)
+    codigo_raiz: StrictInt | None = Field(None, ge=1, le=999)
+    descripcion: str | None = Field(None, max_length=3000)
+    se_carga: str | None = Field(None, max_length=1500)
+    se_abona: str | None = Field(None, max_length=1500)
+
+
+class CuentaUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    nombre: str = Field(..., min_length=2, max_length=150)
+    naturaleza: str
+    descripcion: str | None = Field(None, max_length=3000)
+    se_carga: str | None = Field(None, max_length=1500)
+    se_abona: str | None = Field(None, max_length=1500)
+    codigo_padre: str | None = Field(None, min_length=3, max_length=20)
 
 
 @router.get("", summary="Lista todas las cuentas del catálogo")
@@ -28,7 +43,7 @@ def listar_cuentas(
     nivel: int = Query(None, description="Filtrar por nivel 1-5"),
     q: str = Query(None, description="Buscar por nombre o código"),
 ):
-    query = "SELECT codigo, nombre, naturaleza, nivel, codigo_padre FROM catalogo_cuenta"
+    query = "SELECT codigo, nombre, naturaleza, nivel, codigo_padre, descripcion, se_carga, se_abona FROM catalogo_cuenta"
     conds = []
     params = {}
     if nivel is not None:
@@ -57,8 +72,31 @@ def crear_cuenta(
     nombre = data.nombre.strip()
     if not nombre:
         raise HTTPException(400, "El nombre de la cuenta es obligatorio")
-    if data.naturaleza not in NATURALEZAS:
-        raise HTTPException(400, f"Naturaleza inválida. Use: {', '.join(NATURALEZAS)}")
+    if data.naturaleza not in NATURALEZAS[:2]:
+        raise HTTPException(400, "Para nuevas cuentas selecciona Deudora o Acreedora.")
+
+    if (data.codigo_padre is None) == (data.codigo_raiz is None):
+        raise HTTPException(400, "Selecciona una cuenta padre o indica el número de una cuenta raíz.")
+
+    if data.codigo_raiz is not None:
+        codigo = f"{data.codigo_raiz}.0"
+        try:
+            db.execute(
+                text("INSERT INTO catalogo_cuenta (codigo,nombre,naturaleza,nivel,codigo_padre,descripcion,se_carga,se_abona) VALUES (:c,:n,:nat,1,NULL,:d,:sc,:sa)"),
+                {"c": codigo, "n": nombre, "nat": data.naturaleza, "d": data.descripcion, "sc": data.se_carga, "sa": data.se_abona},
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, f"Ya existe la cuenta raíz {codigo}. Elige otro número disponible.")
+        except Exception:
+            db.rollback()
+            raise
+        row = db.execute(
+            text("SELECT codigo,nombre,naturaleza,nivel,codigo_padre FROM catalogo_cuenta WHERE codigo=:c"),
+            {"c": codigo},
+        ).mappings().first()
+        return {"msg": "Cuenta raíz creada", "cuenta": dict(row)}
 
     # Bloquea la cuenta padre mientras asignamos el siguiente código de su nivel.
     # Así una cuenta nueva no puede saltarse la jerarquía ni colisionar con otra alta concurrente.
@@ -100,8 +138,8 @@ def crear_cuenta(
 
     try:
         db.execute(
-            text("INSERT INTO catalogo_cuenta (codigo, nombre, naturaleza, nivel, codigo_padre) VALUES (:c, :n, :nat, :niv, :p)"),
-            {"c": codigo, "n": nombre, "nat": data.naturaleza, "niv": nuevo_nivel, "p": padre["codigo"]},
+            text("INSERT INTO catalogo_cuenta (codigo, nombre, naturaleza, nivel, codigo_padre,descripcion,se_carga,se_abona) VALUES (:c,:n,:nat,:niv,:p,:d,:sc,:sa)"),
+            {"c": codigo, "n": nombre, "nat": data.naturaleza, "niv": nuevo_nivel, "p": padre["codigo"], "d": data.descripcion, "sc": data.se_carga, "sa": data.se_abona},
         )
         db.commit()
     except Exception:
@@ -119,11 +157,69 @@ def detalle_cuenta(
     db: Session = Depends(get_db),
     user: Usuario = Depends(require_permission("cuentas", "ver")),
 ):
-    row = db.execute(text("SELECT codigo, nombre, naturaleza, nivel, codigo_padre FROM catalogo_cuenta WHERE codigo=:c"), {"c": codigo}).mappings().first()
+    row = db.execute(text("SELECT codigo, nombre, naturaleza, nivel, codigo_padre, descripcion, se_carga, se_abona FROM catalogo_cuenta WHERE codigo=:c"), {"c": codigo}).mappings().first()
     if not row:
         raise HTTPException(404, f"Cuenta {codigo} no encontrada")
     hijos = db.execute(text("SELECT codigo, nombre FROM catalogo_cuenta WHERE codigo_padre=:c ORDER BY codigo"), {"c": codigo}).mappings().all()
     return {"cuenta": dict(row), "hijos": list(hijos)}
+
+
+@router.put("/{codigo}", summary="Editar nombre y manual de aplicación de una cuenta")
+def actualizar_cuenta(
+    codigo: str,
+    data: CuentaUpdate,
+    db: Session = Depends(get_db),
+    user: Usuario = Depends(require_permission("cuentas", "crear")),
+):
+    actual = db.execute(text("SELECT codigo,nombre,naturaleza,nivel,codigo_padre,descripcion,se_carga,se_abona FROM catalogo_cuenta WHERE codigo=:c FOR UPDATE"), {"c": codigo}).mappings().first()
+    if not actual:
+        raise HTTPException(404, "Cuenta no encontrada")
+    if data.naturaleza not in NATURALEZAS:
+        raise HTTPException(400, f"Naturaleza inválida. Use: {', '.join(NATURALEZAS)}")
+    nombre = data.nombre.strip()
+    if not nombre:
+        raise HTTPException(400, "El nombre de la cuenta es obligatorio")
+    valores = data.model_dump()
+    valores.update({"c": codigo, "nombre": nombre})
+    nuevo_codigo = codigo
+    if data.codigo_padre and data.codigo_padre != actual["codigo_padre"]:
+        padre = db.execute(text("SELECT codigo,nivel FROM catalogo_cuenta WHERE codigo=:c FOR UPDATE"), {"c": data.codigo_padre}).mappings().first()
+        if not padre or padre["nivel"] >= 5:
+            raise HTTPException(400, "El nuevo padre debe existir y permitir subcuentas.")
+        if db.execute(text("SELECT 1 FROM catalogo_cuenta WHERE codigo_padre=:c LIMIT 1"), {"c": codigo}).first():
+            raise HTTPException(409, "Mueve primero las subcuentas; no se puede cambiar de padre una cuenta que tiene hijas.")
+        deps = (("detalle_asiento","cuenta_codigo"),("cliente","cuenta_codigo"),("proveedor","cuenta_codigo"),("empleado","cuenta_anticipo_codigo"),("compra_detalle","cuenta_activo_codigo"),("factura_detalle","cuenta_ingreso_codigo"),("planilla_detalle","cuenta_gasto_codigo"),("planilla_pago","cuenta_pago_codigo"))
+        usada = False
+        for tabla, columna in deps:
+            if db.execute(text("SELECT to_regclass(:t)"), {"t": f"public.{tabla}"}).scalar():
+                usada = bool(db.execute(text(f"SELECT 1 FROM {tabla} WHERE {columna}=:c LIMIT 1"), {"c": codigo}).first())
+                if usada:
+                    break
+        if usada:
+            raise HTTPException(409, "La cuenta ya tiene movimientos o referencias; no se puede cambiar su código.")
+        children = db.execute(text("SELECT codigo FROM catalogo_cuenta WHERE codigo_padre=:p"), {"p": padre["codigo"]}).mappings().all()
+        nums=[int(r["codigo"].rsplit('.',1)[-1]) for r in children if r["codigo"].rsplit('.',1)[-1].isdigit()]
+        nivel=padre["nivel"]+1
+        width=1 if nivel<=3 else 2
+        num=max(nums,default=0)+1
+        if num > (9 if width==1 else 99): raise HTTPException(409,"El nuevo padre ya no tiene códigos disponibles.")
+        nuevo_codigo=f"{padre['codigo']}.{num:0{width}d}"
+        valores.update({"nuevo_codigo":nuevo_codigo,"nuevo_padre":padre["codigo"],"nivel":nivel})
+    antes = dict(actual)
+    try:
+        db.execute(text("""UPDATE catalogo_cuenta SET codigo=:nuevo_codigo,nombre=:nombre,naturaleza=:naturaleza,
+            nivel=COALESCE(:nivel,nivel),codigo_padre=COALESCE(:nuevo_padre,codigo_padre),
+            descripcion=:descripcion,se_carga=:se_carga,se_abona=:se_abona WHERE codigo=:c"""), {**valores,"nuevo_codigo":nuevo_codigo,"nuevo_padre":valores.get("nuevo_padre"),"nivel":valores.get("nivel")})
+        registrar(db, user, "cuentas", "catalogo_cuenta", "actualizar", registro_codigo=codigo, datos_antes=antes, datos_despues=valores)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, f"El código destino {nuevo_codigo} ya está ocupado.")
+    except Exception:
+        db.rollback()
+        raise
+    row = db.execute(text("SELECT codigo,nombre,naturaleza,nivel,codigo_padre,descripcion,se_carga,se_abona FROM catalogo_cuenta WHERE codigo=:c"), {"c": nuevo_codigo}).mappings().first()
+    return {"cuenta": dict(row)}
 
 
 @router.delete("/{codigo}", status_code=204, summary="Eliminar una cuenta sin movimientos ni dependencias")

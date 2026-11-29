@@ -37,6 +37,8 @@ export const controlService = {
   actualizarPeriodo: (id, data) => api.put(`/api/periodos/${id}`, data),
   cerrarPeriodo: id => api.post(`/api/periodos/${id}/cerrar`),
   abrirPeriodo: id => api.post(`/api/periodos/${id}/abrir`),
+  cerrarMes: (periodoId, mes) => api.post(`/api/periodos/${periodoId}/meses/${mes}/cerrar`),
+  abrirMes: (periodoId, mes) => api.post(`/api/periodos/${periodoId}/meses/${mes}/abrir`),
 
   // --- Sucursales ---
   listarSucursales: () => api.get('/api/sucursales'),
@@ -44,7 +46,8 @@ export const controlService = {
   actualizarSucursal: (id, data) => api.put(`/api/sucursales/${id}`, data),
 
   // --- Auditoría ---
-  /** Bitácora. Acepta { modulo, accion, usuario_id, registro_id, desde, hasta, q } */
+  listarPeriodosAuditoria: () => api.get('/api/auditoria/periodos'),
+  /** Bitácora. Acepta { periodo_id, modulo, accion, usuario_id, registro_id, desde, hasta, q, skip, limit } */
   auditoria: (params = {}) => {
     const qs = new URLSearchParams()
     Object.entries(params).forEach(([k, v]) => {

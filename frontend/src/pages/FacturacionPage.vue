@@ -1,26 +1,32 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="periodoActual" flat icon="arrow_back" label="Períodos" class="q-mr-sm" @click="volverPeriodos" />
       <div>
         <div class="text-h5">Facturación</div>
         <div class="text-caption text-grey-7">FE consumidor final y CCF · clientes e integración contable</div>
       </div>
       <q-space />
-      <q-btn flat color="secondary" icon="refresh" label="Actualizar" :loading="actualizandoLista" :disable="cargando || actualizandoLista || guardando || enviando !== null || eliminando !== null || dialog || dialogEliminar" @click="actualizarLista" />
-      <q-btn v-if="auth.tienePermiso('facturas.crear')" color="primary" icon="add" label="Nueva factura" @click="abrirFactura" />
+      <q-btn v-if="periodoActual" flat icon="table_view" label="Excel" @click="exportarExcel" />
+      <q-btn v-if="periodoActual" flat icon="picture_as_pdf" label="PDF listado" @click="exportarPdfListado" />
+      <q-btn v-if="periodoActual" flat color="secondary" icon="refresh" label="Actualizar" :loading="actualizandoLista" :disable="cargando || actualizandoLista || guardando || enviando !== null || eliminando !== null || dialog || dialogEliminar" @click="actualizarLista" />
+      <q-btn v-if="periodoActual?.estado === 'ABIERTO' && auth.tienePermiso('facturas.crear')" color="primary" icon="add" label="Nueva factura" @click="abrirFactura" />
     </div>
 
+    <q-banner v-if="error && !periodoActual" class="bg-red-1 text-red q-mb-md" rounded>{{ error }}</q-banner>
+    <PeriodoSelector v-if="!periodoActual" :periodos="periodos" @select="seleccionarPeriodo" />
+    <template v-else>
     <q-banner v-if="error && !dialog" class="bg-red-1 text-red q-mb-md" rounded>{{ error }}</q-banner>
     <q-banner v-if="mensaje" class="bg-blue-1 text-blue-10 q-mb-md" rounded>{{ mensaje }}</q-banner>
     <q-card class="opti-card">
-      <q-table :rows="facturas" :columns="columns" row-key="id" :loading="cargando || actualizandoLista" no-data-label="No hay facturas registradas">
+      <q-table :rows="facturasDelPeriodo" :columns="columns" row-key="id" :loading="cargando || actualizandoLista" no-data-label="No hay facturas registradas en este período">
         <template #body-cell-total="props"><q-td :props="props">{{ dinero(props.value) }}</q-td></template>
         <template #body-cell-estado="props"><q-td :props="props"><q-badge :color="colorEstado(estadoVisibleFactura(props.row))">{{ estadoVisibleFactura(props.row) }}</q-badge></q-td></template>
         <template #body-cell-acciones="props">
           <q-td :props="props" class="q-gutter-xs">
             <q-btn dense flat color="primary" icon="picture_as_pdf" label="PDF" :loading="pdfCargando===props.row.id" @click="generarPdf(props.row)" />
-            <q-btn v-if="props.row.estado==='BORRADOR' && auth.tienePermiso('facturas.aprobar')" dense flat color="primary" icon="send" label="Enviar a contabilidad" :loading="enviando===props.row.id" @click="enviar(props.row)" />
-            <q-btn v-if="props.row.estado==='BORRADOR' && auth.tienePermiso('facturas.eliminar')" dense flat color="negative" icon="delete" label="Eliminar borrador" :loading="eliminando===props.row.id" :disable="eliminando!==null || enviando===props.row.id" @click="abrirEliminar(props.row)" />
+            <q-btn v-if="periodoActual?.estado === 'ABIERTO' && props.row.estado==='BORRADOR' && auth.tienePermiso('facturas.crear')" dense flat color="primary" icon="send" label="Emitir y contabilizar" :loading="enviando===props.row.id" @click="enviar(props.row)" />
+            <q-btn v-if="periodoActual?.estado === 'ABIERTO' && props.row.estado==='BORRADOR' && auth.tienePermiso('facturas.eliminar')" dense flat color="negative" icon="delete" label="Eliminar borrador" :loading="eliminando===props.row.id" :disable="eliminando!==null || enviando===props.row.id" @click="abrirEliminar(props.row)" />
           </q-td>
         </template>
       </q-table>
@@ -49,10 +55,9 @@
         <q-card-section class="row q-col-gutter-sm">
           <div class="col-12 col-sm-3"><q-input v-model="form.numero" label="Número interno" placeholder="FAC-2026-0001" hint="Formato obligatorio: FAC-AAAA-0001 (prefijo, año y 4 dígitos)." maxlength="13" outlined dense /></div>
           <div class="col-12 col-sm-3"><q-select v-model="form.tipo_dte" :options="tiposFactura" option-value="value" option-label="label" emit-value map-options label="Tipo de documento" outlined dense /></div>
-          <div class="col-12 col-sm-3"><q-input v-model="form.fecha" type="date" label="Fecha" outlined dense /></div>
+          <div class="col-12 col-sm-3"><q-input v-model="form.fecha" type="date" label="Fecha" hint="El ejercicio y el mes se asignan con esta fecha; deben estar abiertos." persistent-hint outlined dense /></div>
           <div class="col-12 col-sm-3"><q-select v-model="form.cliente_id" :options="clientes" option-value="id" option-label="nombre" emit-value map-options label="Cliente" outlined dense /></div>
           <div class="col-12 col-sm-3"><q-select v-model="form.sucursal_id" :options="sucursales" option-value="id" option-label="nombre" emit-value map-options label="Sucursal emisora" outlined dense /></div>
-          <div class="col-12 col-sm-3"><q-select v-model="form.periodo_id" :options="periodos" option-value="id" :option-label="p=>String(p.anio)" emit-value map-options label="Período contable" outlined dense /></div>
           <div class="col-12 col-sm-3"><q-select v-model="form.condicion_operacion" :options="condicionesPago" option-value="value" option-label="label" emit-value map-options label="¿Cuándo se paga?" hint="Contado = ahora; crédito = después" persistent-hint outlined dense /></div>
           <div class="col-12 col-sm-3"><q-select v-model="form.forma_pago" :options="formasPago" option-value="value" option-label="label" emit-value map-options label="¿Cómo se paga?" hint="Efectivo, tarjeta, transferencia o cheque" persistent-hint outlined dense /></div>
           <div v-if="form.condicion_operacion==='CREDITO'" class="col-12 col-sm-3"><q-input v-model.number="form.plazo_pago" type="number" min="1" max="365" label="Plazo de pago (días)" outlined dense /></div>
@@ -74,7 +79,7 @@
               <div class="col-4 col-md-2"><q-input v-model.number="line.cantidad" type="number" min="0.01" step="0.01" label="Cantidad (2 decimales)" @blur="redondearLinea(line,'cantidad')" outlined dense /></div>
               <div class="col-8 col-md-2"><q-select v-model="line.unidad_medida" :options="unidadesMedida" option-value="value" option-label="label" emit-value map-options label="Unidad de medida" hint="Unidad = pieza; Servicio = trabajo" outlined dense /></div>
               <div class="col-6 col-md-2"><q-input v-model.number="line.precio_unitario" type="number" min="0.01" step="0.01" label="Precio unitario" @blur="redondearLinea(line,'precio_unitario')" outlined dense /></div>
-              <div class="col-10 col-md-2"><q-select v-model="line.cuenta_codigo" :options="cuentas" option-value="codigo" option-label="etiqueta" emit-value map-options label="Cuenta de ingreso" hint="Cuenta contable de la venta" :rules="[val => !!val || 'Selecciona una cuenta de ingreso']" :disable="!cuentas.length || !!line.producto_codigo" outlined dense /></div>
+              <div class="col-10 col-md-2"><q-select v-model="line.cuenta_codigo" :options="cuentas" option-value="codigo" option-label="etiqueta" emit-value map-options label="Cuenta de ingreso" hint="El producto sugiere una cuenta; puedes cambiarla" :rules="[val => !!val || 'Selecciona una cuenta de ingreso']" :disable="!cuentas.length" outlined dense /></div>
               <div class="col-2 col-md-1"><q-btn flat round color="negative" icon="delete" :disable="form.detalles.length===1" @click="form.detalles.splice(index,1)" /></div>
               <div class="col-12 col-md-8"><q-input v-model="line.descripcion" label="Descripción detallada en la factura" placeholder="Ej. Desarrollo de sistema de inventario a la medida" outlined dense /></div>
               <div class="col-12 col-md-4"><q-select v-model="line.tipo_venta" :options="tiposVenta" option-value="value" option-label="label" emit-value map-options label="Clasificación de la venta" hint="Solo marca exenta/no sujeta si aplica" outlined dense /></div>
@@ -152,10 +157,12 @@
         <strong>Nota de remisión:</strong> {{ facturaPdf.factura.nota_remision_numero }} · {{ fechaFmt(facturaPdf.factura.nota_remision_fecha) }}
       </div>
       <footer class="factura-print__footer">
-        <span>Estado contable: {{ facturaPdf.factura.estado }}</span>
+        <span>Estado contable: {{ facturaPdf.factura.estado }}<br><strong>Representación de demostración. No es un DTE ni valida ante Hacienda.</strong></span>
+        <span class="factura-print__qr"><span v-if="facturaPdf.qr_svg" class="factura-print__qr-image" role="img" aria-label="Código QR de consulta interna simulada" v-html="facturaPdf.qr_svg"></span><small>QR de consulta interna<br>Simulación · No válido ante Hacienda</small></span>
         <span class="factura-print__stamp"><span>OPTIMATECH</span><strong>REGISTRO INTERNO</strong><small>{{ facturaPdf.factura.numero }}</small></span>
       </footer>
     </section>
+    </template>
   </q-page>
 </template>
 
@@ -164,9 +171,14 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth.js'
 import { api } from '@/services/api.js'
 import { operacionesService } from '@/services/operacionesService.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
 
 const auth=useAuthStore()
-const facturas=ref([]), clientes=ref([]), productosServicios=ref([]), sucursales=ref([]), periodos=ref([]), cuentas=ref([]), cuentasCobrar=ref([]), cuentasPago=ref([])
+const facturas=ref([]), clientes=ref([]), productosServicios=ref([]), sucursales=ref([]), cuentas=ref([]), cuentasCobrar=ref([]), cuentasPago=ref([])
+const periodos=ref([]), filtroPeriodo=ref(null)
+const periodoActual=computed(()=>periodos.value.find(p=>Number(p.id)===Number(filtroPeriodo.value))||null)
+const facturasDelPeriodo=computed(()=>facturas.value.filter(row=>row.periodo_id!=null?Number(row.periodo_id)===Number(filtroPeriodo.value):String(row.fecha||'').slice(0,10)>=String(periodoActual.value?.fecha_inicio||'')&&String(row.fecha||'').slice(0,10)<=String(periodoActual.value?.fecha_fin||'')))
 const cargando=ref(false), actualizandoLista=ref(false), guardando=ref(false), enviando=ref(null), eliminando=ref(null), facturaEliminar=ref(null), dialogEliminar=ref(false), errorEliminar=ref(''), pdfCargando=ref(null), facturaPdf=ref(null), error=ref(''), mensaje=ref(''), dialog=ref(false)
 const tiposFactura=[{label:'Factura electrónica · consumidor final (FE)',value:'FCON'},{label:'Comprobante de crédito fiscal (CCF)',value:'CCF'}]
 const hoy=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
@@ -175,12 +187,14 @@ const condicionesPago=[{label:'Contado',value:'CONTADO'},{label:'Crédito',value
 const formasPago=[{label:'Efectivo',value:'EFECTIVO'},{label:'Tarjeta',value:'TARJETA'},{label:'Transferencia',value:'TRANSFERENCIA'},{label:'Cheque',value:'CHEQUE'}]
 const tiposVenta=[{label:'Gravada con IVA',value:'GRAVADA'},{label:'Exenta',value:'EXENTA'},{label:'No sujeta',value:'NO_SUJETA'}]
 const unidadesMedida=[{label:'Unidad',value:'UNIDAD'},{label:'Servicio',value:'SERVICIO'},{label:'Hora',value:'HORA'},{label:'Mes',value:'MES'},{label:'Licencia',value:'LICENCIA'},{label:'Equipo',value:'EQUIPO'},{label:'Kit',value:'KIT'}]
-const nuevoForm=()=>({numero:'',tipo_dte:'CCF',fecha:hoy(),cliente_id:null,sucursal_id:null,periodo_id:null,condicion_operacion:'CONTADO',forma_pago:'EFECTIVO',plazo_pago:null,cuenta_pago_codigo:'1.1.1.01',nota_remision_numero:'',nota_remision_fecha:null,detalles:[lineaVacia()]})
+const nuevoForm=()=>({numero:'',tipo_dte:'CCF',fecha:hoy(),cliente_id:null,sucursal_id:null,condicion_operacion:'CONTADO',forma_pago:'EFECTIVO',plazo_pago:null,cuenta_pago_codigo:'1.1.1.01',nota_remision_numero:'',nota_remision_fecha:null,detalles:[lineaVacia()]})
 const form=ref(nuevoForm())
 let refreshFacturasTimer = null
 let secuenciaConsultaFacturas = 0
 watch(form,()=>{if(dialog.value&&error.value)error.value=''}, {deep:true})
 function limpiarError(){error.value=''}
+function seleccionarPeriodo(periodo){filtroPeriodo.value=Number(periodo.id)}
+function volverPeriodos(){filtroPeriodo.value=null;dialog.value=false;dialogEliminar.value=false;facturaPdf.value=null}
 const cuentaIngresoPredeterminada=computed(()=>cuentas.value.find(c=>c.codigo==='5.1.1.01')?.codigo||cuentas.value[0]?.codigo||'')
 const clienteSeleccionado=computed(()=>clientes.value.find(c=>c.id===form.value.cliente_id)||null)
 const clienteCcfCompleto=computed(()=>!!clienteSeleccionado.value?.nit&&!!clienteSeleccionado.value?.nrc&&!!clienteSeleccionado.value?.giro&&!!clienteSeleccionado.value?.direccion)
@@ -192,6 +206,10 @@ const subtotal=computed(()=>baseGravada.value+baseExenta.value+baseNoSujeta.valu
 const iva=computed(()=>Math.round((baseGravada.value*0.13+Number.EPSILON)*100)/100)
 const totalFactura=computed(()=>subtotal.value+iva.value)
 const columns=[{name:'numero',label:'Número',field:'numero',align:'left',sortable:true},{name:'fecha',label:'Fecha',field:'fecha',sortable:true},{name:'cliente',label:'Cliente',field:'cliente',align:'left'},{name:'tipo_dte',label:'Documento',field:'tipo_dte',format:v=>v==='CCF'?'CCF · Crédito fiscal':'FE · Consumidor final'},{name:'total',label:'Total',field:'total',align:'right'},{name:'estado',label:'Estado',field:'estado'},{name:'acciones',label:'Acciones',field:'id',align:'right'}]
+const columnasFacturaExportacion=columns.filter(column=>column.name!=='acciones')
+const filtrosFactura=()=>[`Ejercicio: ${periodoActual.value?.anio||''}`,`Período: ${periodoActual.value?.fecha_inicio||''} – ${periodoActual.value?.fecha_fin||''}`]
+function exportarExcel(){descargarExcel(`facturas-${periodoActual.value?.anio||''}`,columnasFacturaExportacion,facturasDelPeriodo.value,filtrosFactura())}
+function exportarPdfListado(){imprimirReporte({titulo:'Facturación',subtitulo:`${facturasDelPeriodo.value.length} factura(s)`,filtros:filtrosFactura(),columnas:columnasFacturaExportacion,filas:facturasDelPeriodo.value})}
 const dinero=v=>new Intl.NumberFormat('es-SV',{style:'currency',currency:'USD'}).format(Number(v)||0)
 const fechaFmt=v=>{if(!v)return '';const [y,m,d]=String(v).slice(0,10).split('-');return `${d}/${m}/${y}`}
 const horaFmt=v=>v?new Intl.DateTimeFormat('es-SV',{hour:'2-digit',minute:'2-digit'}).format(new Date(v)):''
@@ -203,9 +221,9 @@ const colorEstado=v=>({VIGENTE:'positive',PENDIENTE:'orange',BORRADOR:'grey-7',A
 async function cargar(){
   const secuencia=++secuenciaConsultaFacturas;cargando.value=true;error.value=''
   try{
-    const [f,c,ps,s,p,a,r,ef]=await Promise.all([
+    const [f,c,ps,s,a,r,ef]=await Promise.all([
       operacionesService.facturas(),operacionesService.clientes(),operacionesService.productosServicios(),
-      api.get('/api/sucursales'),api.get('/api/periodos'),api.get('/api/cuentas?q=5.'),
+      api.get('/api/sucursales'),api.get('/api/cuentas?q=5.'),
       api.get('/api/cuentas?q=1.1.3.'),api.get('/api/cuentas?q=1.1.1.')
     ])
     if(secuencia!==secuenciaConsultaFacturas)return
@@ -213,7 +231,6 @@ async function cargar(){
     clientes.value=c.clientes.filter(x=>x.estado==='ACTIVO')
     productosServicios.value=ps.productos.map(x=>({...x,etiqueta:`${x.linea_negocio} · ${x.nombre}`}))
     sucursales.value=s.sucursales
-    periodos.value=p.periodos.filter(x=>x.estado==='ABIERTO')
     const padres=new Set(a.cuentas.map(x=>x.codigo_padre))
     cuentas.value=a.cuentas.filter(x=>x.codigo?.startsWith('5.')&&!padres.has(x.codigo)).map(x=>({...x,etiqueta:`${x.codigo} · ${x.nombre}`}))
     const padresCxC=new Set(r.cuentas.map(x=>x.codigo_padre))
@@ -227,7 +244,6 @@ function abrirFactura(){
   limpiarError()
   form.value=nuevoForm()
   form.value.detalles=[lineaVacia(cuentaIngresoPredeterminada.value)]
-  form.value.periodo_id=periodos.value[0]?.id||null
   form.value.sucursal_id=auth.usuario?.sucursal_id||sucursales.value[0]?.id||null
   form.value.cuenta_pago_codigo=cuentasPago.value[0]?.codigo||'1.1.1.01'
   dialog.value=true
@@ -248,7 +264,7 @@ async function guardarFactura(){
   for(const linea of form.value.detalles){redondearLinea(linea,'cantidad');redondearLinea(linea,'precio_unitario')}
   form.value.numero=String(form.value.numero||'').trim().toUpperCase()
   if(!/^FAC-\d{4}-\d{4}$/.test(form.value.numero)){error.value='El número interno debe tener el formato FAC-AAAA-0001. Ejemplo: FAC-2026-0001.';return}
-  if(!form.value.cliente_id||!form.value.sucursal_id||!form.value.periodo_id){error.value='Selecciona cliente, sucursal y período contable.';return}
+  if(!form.value.cliente_id||!form.value.sucursal_id){error.value='Selecciona el cliente y la sucursal emisora.';return}
   if(form.value.tipo_dte==='CCF'&&!clienteCcfCompleto.value){error.value='Para un CCF, el cliente debe tener nombre, NIT, NRC, giro o actividad y dirección. Completa sus datos en la sección “Clientes”.';return}
   const numeroRemision=String(form.value.nota_remision_numero||'').trim()
   const fechaRemision=String(form.value.nota_remision_fecha||'').trim()
@@ -268,7 +284,7 @@ async function guardarFactura(){
   }catch(e){error.value=e.message}finally{guardando.value=false}
 }
 async function generarPdf(row){pdfCargando.value=row.id;error.value='';try{facturaPdf.value=await operacionesService.factura(row.id);await nextTick();window.print()}catch(e){error.value=`No se pudo preparar el PDF. (${e.message})`}finally{pdfCargando.value=null}}
-async function enviar(row){enviando.value=row.id;error.value='';try{const r=await operacionesService.enviarFactura(row.id);mensaje.value=`Asiento ${r.asiento_codigo} pendiente de aprobación. Apruébalo en Control.`;await cargar()}catch(e){error.value=e.message}finally{enviando.value=null}}
+async function enviar(row){enviando.value=row.id;error.value='';try{const r=await operacionesService.enviarFactura(row.id);mensaje.value=`Factura emitida y contabilizada. Asiento ${r.asiento_codigo}.`;await cargar()}catch(e){error.value=e.message}finally{enviando.value=null}}
 function abrirEliminar(row){errorEliminar.value='';facturaEliminar.value=row;dialogEliminar.value=true}
 async function eliminarBorrador(){
   const row=facturaEliminar.value
@@ -298,6 +314,7 @@ async function actualizarLista(){
 function refrescarAlVolver(){if(document.visibilityState==='visible')refrescarFacturas()}
 function refrescarAlRestaurar(){refrescarFacturas()}
 onMounted(()=>{
+  api.get('/api/periodos').then(result=>{periodos.value=(result.periodos||[]).map(p=>({...p,anio:String(p.anio)}))}).catch(e=>{error.value=e.message})
   cargar()
   refreshFacturasTimer=window.setInterval(refrescarFacturas,5000)
   window.addEventListener('focus',refrescarAlVolver)
@@ -349,6 +366,9 @@ onUnmounted(()=>{if(refreshFacturasTimer)window.clearInterval(refreshFacturasTim
   .factura-print__stamp { display: inline-grid; gap: 2px; border: 2px solid #007f8b; color: #006e83; padding: 7px 12px; text-align: center; transform: rotate(-3deg); }
   .factura-print__stamp strong { font-size: 10px; letter-spacing: .08em; }
   .factura-print__stamp small { color: #52627a; }
+  .factura-print__qr { display: inline-flex; align-items: center; gap: 8px; color: #52627a; text-align: center; }
+  .factura-print__qr-image, .factura-print__qr-image svg { display: inline-block; width: 92px; height: 92px; }
+  .factura-print__qr small { font-size: 8px; }
 }
 
 @media (max-width: 700px) {

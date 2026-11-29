@@ -60,6 +60,7 @@ PERMISOS = {
     # Reportes
     ("reportes", "ver"): "Ver reportes contables",
     ("reportes", "crear"): "Exportar reportes",
+    ("reportes", "balanza_ajustada"): "Consultar la balanza de comprobación ajustada",
     # Administración de usuarios y auditoría
     ("usuarios", "ver"): "Ver usuarios del sistema",
     ("usuarios", "crear"): "Crear usuarios",
@@ -88,7 +89,7 @@ MATRIZ_ROLES = {
     },
     "contador": {
         "nombre": "Contador",
-        "descripcion": "Gestión contable completa: catálogo, asientos, períodos y reportes",
+        "descripcion": "Gestión contable completa, incluidos proyectos y análisis de rentabilidad",
         "todos": False,
         "permisos": [
             "cuentas.ver", "cuentas.crear",
@@ -96,7 +97,7 @@ MATRIZ_ROLES = {
             "asientos.eliminar", "asientos.aprobar", "asientos.anular",
             "periodos.ver", "periodos.crear", "periodos.editar", "periodos.cerrar",
             "sucursales.ver", "sucursales.crear", "sucursales.editar",
-            "reportes.ver", "reportes.crear",
+            "reportes.ver", "reportes.crear", "reportes.balanza_ajustada",
             "auditoria.ver",
             "facturas.ver", "compras.ver", "planilla.ver", "planilla.pagar",
             "proyectos.ver", "proyectos.crear", "proyectos.editar", "proyectos.rentabilidad",
@@ -116,41 +117,38 @@ MATRIZ_ROLES = {
     },
     "ventas": {
         "nombre": "Ventas",
-        "descripcion": "Gestiona clientes y facturas; no consulta reportes contables ni administra asientos",
+        "descripcion": "Gestiona clientes y facturas; no consulta reportes contables ni administra proyectos",
         "todos": False,
         "permisos": [
             "cuentas.ver", "periodos.ver", "sucursales.ver",
             "facturas.ver", "facturas.crear", "facturas.editar",
-            "facturas.eliminar", "facturas.aprobar",
-            "proyectos.ver", "proyectos.crear", "proyectos.asignar_ingresos",
+            "facturas.eliminar",
         ],
     },
     "compras": {
         "nombre": "Compras",
-        "descripcion": "Gestiona proveedores y compras; no consulta reportes contables ni administra asientos",
+        "descripcion": "Gestiona proveedores y compras; no consulta reportes contables ni administra proyectos",
         "todos": False,
         "permisos": [
             "cuentas.ver", "periodos.ver", "sucursales.ver",
             "compras.ver", "compras.crear", "compras.editar", "compras.aprobar",
-            "proyectos.ver", "proyectos.asignar_compras",
         ],
     },
     "planilla": {
         "nombre": "Planilla",
-        "descripcion": "Gestiona empleados y planillas; no consulta reportes contables ni administra períodos",
+        "descripcion": "Gestiona empleados y planillas; no consulta reportes contables ni administra proyectos",
         "todos": False,
         "permisos": [
             "cuentas.ver", "periodos.ver", "sucursales.ver",
             "planilla.ver", "planilla.crear", "planilla.editar", "planilla.aprobar", "planilla.pagar",
-            "proyectos.ver", "proyectos.asignar_planilla",
         ],
     },
     "auditor": {
         "nombre": "Auditor",
-        "descripcion": "Solo lectura sobre todo el sistema, incluida la bitácora de auditoría",
+        "descripcion": "Solo lectura sobre el sistema, incluidos proyectos y rentabilidad",
         "todos": False,
         "solo_lectura": True,  # todos los permisos *.ver
-        "permisos": ["proyectos.rentabilidad"],
+        "permisos": ["proyectos.rentabilidad", "reportes.balanza_ajustada"],
     },
 }
 

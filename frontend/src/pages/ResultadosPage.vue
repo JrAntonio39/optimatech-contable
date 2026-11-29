@@ -1,43 +1,33 @@
 <template>
   <q-page padding>
     <div class="row items-center q-mb-md">
+      <q-btn v-if="periodoSeleccionado" flat icon="arrow_back" label="Períodos" @click="volverPeriodos" class="q-mr-sm" />
       <div class="text-h5">Estado de resultados</div>
       <q-badge :color="badgeColor" class="q-ml-sm">
         {{ datos.resultado }}: {{ fmt(datos.utilidad_neta) }}
       </q-badge>
       <q-space />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="table_view" label="CSV" @click="exportar" />
-      <q-btn v-if="auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="imprimirPdf" />
+      <q-btn v-if="periodoSeleccionado && auth.tienePermiso('reportes.crear')" flat icon="table_view" label="Excel" @click="exportar" />
+      <q-btn v-if="periodoSeleccionado && auth.tienePermiso('reportes.crear')" flat icon="picture_as_pdf" label="PDF" @click="exportarPdf" />
     </div>
 
     <q-banner v-if="error" class="bg-red-1 text-red q-mb-md" rounded>
       {{ error }}
     </q-banner>
 
-    <div class="row q-col-gutter-md q-mb-md">
+    <PeriodoSelector v-if="!periodoSeleccionado" :periodos="periodos" @select="seleccionarPeriodo" />
+    <div v-else class="row q-mb-md">
       <div class="col-12 col-md-4">
-        <q-select
-          v-model="filtroPeriodo"
-          :options="periodos"
-          option-value="id"
-          option-label="anio"
-          label="Periodo"
-          outlined
-          dense
-          emit-value
-          map-options
-          clearable
-          @update:model-value="cargar"
-        />
+        <MesReporteSelector v-model="filtroMes" :meses="periodoSeleccionado?.meses || []" @update:model-value="cargar" />
       </div>
     </div>
 
-    <q-card v-if="cargando" flat bordered class="text-center q-pa-md q-mb-md">
+    <q-card v-if="periodoSeleccionado && cargando" flat bordered class="text-center q-pa-md q-mb-md">
       <q-spinner color="primary" size="24px" />
       <span class="q-ml-sm">Calculando resultados…</span>
     </q-card>
 
-    <template v-else>
+    <template v-if="periodoSeleccionado && !cargando">
       <q-card class="opti-card estado-reporte">
         <q-card-section class="estado-encabezado text-center">
           <div class="text-overline text-primary">OptimaTech · Sistema Contable</div>
@@ -84,7 +74,9 @@ import { useAuthStore } from '@/stores/auth.js'
 import { ref, computed, onMounted } from 'vue'
 import { reportesService } from '@/services/reportesService.js'
 import { asientosService } from '@/services/asientosService.js'
-import { descargarCsv, imprimirPdf } from '@/utils/exportacion.js'
+import { descargarExcel, imprimirReporte } from '@/utils/exportacion.js'
+import PeriodoSelector from '@/components/PeriodoSelector.vue'
+import MesReporteSelector from '@/components/MesReporteSelector.vue'
 
 const auth = useAuthStore()
 const seccionVacia = () => ({ total: 0, lineas: [] })
@@ -106,12 +98,20 @@ const datos = ref({
 const cargando = ref(false)
 const error = ref('')
 const filtroPeriodo = ref(null)
+const filtroMes = ref(null)
 const periodos = ref([])
+const periodoSeleccionado = computed(() => periodos.value.find(p => p.id === filtroPeriodo.value) || null)
 
 const periodoEtiqueta = computed(() => {
   if (!filtroPeriodo.value) return 'Todos los períodos'
   const periodo = periodos.value.find(p => p.id === filtroPeriodo.value)
-  return periodo ? `Ejercicio ${periodo.anio}` : 'Período seleccionado'
+  if (!periodo) return 'Período seleccionado'
+  if (filtroMes.value) {
+    const mes = periodo.meses?.find(item => Number(item.mes) === filtroMes.value)
+    return `${['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'][filtroMes.value - 1]} ${periodo.anio}`
+      + (mes?.estado === 'CERRADO' ? ' · cerrado' : '')
+  }
+  return `Ejercicio completo ${periodo.anio}`
 })
 
 const filasEstado = computed(() => {
@@ -144,10 +144,16 @@ const filasEstado = computed(() => {
 })
 
 function exportar() {
-  descargarCsv('estado-resultados', [
+  descargarExcel('estado-resultados', [
     { label: 'Concepto', field: 'concepto' },
     { label: 'Importe', field: 'total' }
-  ], filasEstado.value)
+  ], filasEstado.value, [`Período: ${periodoEtiqueta.value}`, `Base: asientos vigentes`])
+}
+
+function exportarPdf() {
+  imprimirReporte({ titulo: 'Estado de resultados', subtitulo: `${datos.value.resultado}: ${fmt(datos.value.utilidad_neta)}`, filtros: [`Período: ${periodoEtiqueta.value}`, 'Base: asientos vigentes'], columnas: [
+    { label: 'Concepto', field: 'concepto' }, { label: 'Importe ($)', value: fila => fila.tipo === 'seccion' ? '' : fmt(fila.total) }
+  ], filas: filasEstado.value, nota: 'Reporte contable calculado con los asientos vigentes del período.' })
 }
 
 const badgeColor = computed(() =>
@@ -163,17 +169,27 @@ function fmt(v) {
 }
 
 async function cargar() {
+  if (!filtroPeriodo.value) return
   cargando.value = true
   error.value = ''
   try {
-    datos.value = await reportesService.resultados(
-      filtroPeriodo.value || undefined
-    )
+    datos.value = await reportesService.resultados(filtroPeriodo.value || undefined, filtroMes.value)
   } catch (e) {
     error.value = `No se pudo cargar resultados. (${e.message})`
   } finally {
     cargando.value = false
   }
+}
+
+function seleccionarPeriodo(periodo) {
+  filtroPeriodo.value = periodo.id
+  filtroMes.value = null
+  cargar()
+}
+
+function volverPeriodos() {
+  filtroPeriodo.value = null
+  filtroMes.value = null
 }
 
 onMounted(async () => {
@@ -183,7 +199,6 @@ onMounted(async () => {
   } catch (e) {
     error.value = e.message
   }
-  await cargar()
 })
 </script>
 

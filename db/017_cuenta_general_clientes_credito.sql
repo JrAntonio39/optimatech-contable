@@ -10,4 +10,4 @@ UPDATE public.cliente
    SET cuenta_codigo = '1.1.3.01.04'
  WHERE cuenta_codigo IS DISTINCT FROM '1.1.3.01.04';
 
-COMMIT;
+COMMIT; 
