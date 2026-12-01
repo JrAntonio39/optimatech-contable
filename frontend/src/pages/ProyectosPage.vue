@@ -309,7 +309,7 @@ const puedeVerClientes = computed(() => auth.tienePermiso('facturas.ver'))
 const puedeAsignarAlguna = computed(() => ['FACTURA', 'COMPRA', 'PLANILLA'].some(type => permisoFuente(type)))
 const tiposProyecto = [
   { label: 'Instalación CCTV', value: 'CCTV' }, { label: 'Desarrollo de software', value: 'DESARROLLO' },
-  { label: 'Hosting', value: 'HOSTING' }, { label: 'Soporte técnico', value: 'SOPORTE' },
+  { label: 'Capacitación', value: 'CAPACITACION' }, { label: 'Hosting', value: 'HOSTING' }, { label: 'Soporte técnico', value: 'SOPORTE' },
   { label: 'Licencias', value: 'LICENCIAS' }, { label: 'Equipo tecnológico', value: 'EQUIPO' }, { label: 'Otro', value: 'OTRO' }
 ]
 const categoriasCompra = [{ label: 'Costo directo del proyecto', value: 'COSTO_DIRECTO' }, { label: 'Costo indirecto asignado', value: 'COSTO_INDIRECTO' }]

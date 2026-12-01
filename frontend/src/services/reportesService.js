@@ -23,6 +23,9 @@ export const reportesService = {
     return api.get(`/api/reportes/mayor/${encodeURIComponent(codigo)}?${qs.toString()}`)
   },
 
+  /** Detalle completo del asiento enlazado desde el Libro Mayor. */
+  detalleAsiento: id => api.get(`/api/reportes/asiento/${id}`),
+
   /** Balanza de Comprobación (cuentas de mayor, nivel 3). Acepta periodo_id. */
   balanza: (periodoId, mes = null) => {
     const qs = new URLSearchParams()

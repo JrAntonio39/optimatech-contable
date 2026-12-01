@@ -94,8 +94,11 @@
         />
       </div>
       <div class="col-12 col-md-3 row items-center q-gutter-md">
-        <q-chip color="blue-1">Debe: {{ sumaDebe.toFixed(2) }}</q-chip>
-        <q-chip color="orange-1">Haber: {{ sumaHaber.toFixed(2) }}</q-chip>
+        <q-chip color="blue-1">Mov. Debe: {{ sumaDebe.toFixed(2) }}</q-chip>
+        <q-chip color="orange-1">Mov. Haber: {{ sumaHaber.toFixed(2) }}</q-chip>
+      </div>
+      <div class="col-12 text-caption text-grey-7 q-mt-none">
+        Sumas de movimientos según los filtros. Incluyen asientos anulados y sus reversiones: la reversión compensa el efecto en los saldos, pero añade movimientos al Debe y al Haber.
       </div>
     </div>
 
@@ -162,7 +165,7 @@
               <q-tooltip>Eliminar asiento pendiente</q-tooltip>
             </q-btn>
             <q-btn
-              v-else-if="col.name === 'acciones' && periodoActual?.estado === 'ABIERTO' && mesAbierto(props.row.fecha) && props.row.estado === 'VIGENTE' && auth.tienePermiso('asientos.anular')"
+              v-else-if="col.name === 'acciones' && periodoActual?.estado === 'ABIERTO' && mesAbierto(props.row.fecha) && props.row.estado === 'VIGENTE' && !props.row.reverso_de_id && auth.tienePermiso('asientos.anular')"
               dense
               flat
               color="negative"
@@ -170,6 +173,14 @@
               label="Anular"
               @click="abrirAnulacion(props.row)"
             />
+            <q-badge
+              v-else-if="col.name === 'acciones' && props.row.reverso_de_id"
+              color="deep-orange-2"
+              text-color="dark"
+              label="REVERSIÓN · NO ANULABLE"
+            >
+              <q-tooltip>Una reversión no se anula. Para corregirla, registra un asiento de ajuste.</q-tooltip>
+            </q-badge>
             <span v-else-if="col.name === 'acciones'">—</span>
             <span v-else>{{ col.value }}</span>
           </q-td>

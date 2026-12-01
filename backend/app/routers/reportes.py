@@ -135,7 +135,7 @@ def mayor_cuenta(
                   LIMIT 1
              )
         )
-        SELECT p.movimiento_id, p.fecha, p.folio, p.concepto, p.tipo,
+        SELECT p.movimiento_id, p.asiento_id, p.fecha, p.folio, p.concepto, p.tipo,
                p.debe, p.haber, p.descripcion,
                s.saldo + SUM(p.debe - p.haber) OVER (
                    ORDER BY p.fecha, p.asiento_id, p.movimiento_id
@@ -176,6 +176,39 @@ def mayor_cuenta(
         "total_movimientos": int(agregados["total"]),
         "limit": limit,
         "offset": offset,
+    }
+
+
+@router.get("/asiento/{asiento_id}", summary="Detalle de asiento desde reportes")
+def detalle_asiento_reporte(
+    asiento_id: int,
+    db: Session = Depends(get_db),
+    user: Usuario = Depends(require_permission("reportes", "ver")),
+):
+    cab = db.execute(
+        text("SELECT * FROM asiento WHERE id=:i"), {"i": asiento_id}
+    ).mappings().first()
+    if not cab:
+        raise HTTPException(404, f"Asiento {asiento_id} no encontrado")
+    lineas = db.execute(
+        text("""
+            SELECT d.id, d.cuenta_codigo, c.nombre AS cuenta_nombre,
+                   d.debe, d.haber, d.descripcion
+              FROM detalle_asiento d
+              JOIN catalogo_cuenta c ON c.codigo=d.cuenta_codigo
+             WHERE d.asiento_id=:i
+             ORDER BY d.id
+        """),
+        {"i": asiento_id},
+    ).mappings().all()
+    debe = round(sum(float(l["debe"]) for l in lineas), 2)
+    haber = round(sum(float(l["haber"]) for l in lineas), 2)
+    return {
+        "asiento": dict(cab),
+        "detalles": [dict(l) for l in lineas],
+        "total_debe": debe,
+        "total_haber": haber,
+        "estado_partida": "CUADRADO" if debe == haber else "DESCUADRADO",
     }
 
 

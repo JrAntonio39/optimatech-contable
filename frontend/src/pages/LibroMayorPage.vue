@@ -84,7 +84,7 @@
                 <thead>
                   <tr>
                     <th class="text-left">Fecha</th>
-                    <th class="text-left">Folio</th>
+                    <th class="text-left">N.º de asiento</th>
                     <th class="text-left">Concepto</th>
                     <th class="text-center">Tipo</th>
                     <th class="text-right">Debe</th>
@@ -93,15 +93,61 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="mov in detalles[props.row.codigo].movimientos" :key="mov.movimiento_id">
-                    <td>{{ mov.fecha }}</td>
-                    <td>{{ mov.folio }}</td>
-                    <td>{{ mov.concepto }}</td>
-                    <td class="text-center">{{ mov.tipo }}</td>
-                    <td class="text-right">{{ fmt(mov.debe) }}</td>
-                    <td class="text-right">{{ fmt(mov.haber) }}</td>
-                    <td class="text-right">{{ fmt(mov.saldo_acumulado) }}</td>
-                  </tr>
+                  <template v-for="mov in detalles[props.row.codigo].movimientos" :key="mov.movimiento_id">
+                    <tr>
+                      <td>{{ mov.fecha }}</td>
+                      <td>
+                        <q-btn
+                          flat
+                          dense
+                          no-caps
+                          color="primary"
+                          :label="mov.folio"
+                          :icon-right="asientosAbiertos[claveAsiento(props.row.codigo, mov.asiento_id)] ? 'expand_less' : 'open_in_new'"
+                          @click.stop="alternarAsiento(props.row.codigo, mov.asiento_id)"
+                        >
+                          <q-tooltip>Abrir detalle del asiento</q-tooltip>
+                        </q-btn>
+                      </td>
+                      <td>{{ mov.concepto }}</td>
+                      <td class="text-center">{{ mov.tipo }}</td>
+                      <td class="text-right">{{ fmt(mov.debe) }}</td>
+                      <td class="text-right">{{ fmt(mov.haber) }}</td>
+                      <td class="text-right">{{ fmt(mov.saldo_acumulado) }}</td>
+                    </tr>
+                    <tr v-if="asientosAbiertos[claveAsiento(props.row.codigo, mov.asiento_id)]">
+                      <td colspan="7">
+                        <div class="mayor-asiento-detalle q-pa-sm" :class="$q.dark.isActive ? 'mayor-asiento-detalle--dark' : 'mayor-asiento-detalle--light'">
+                        <div v-if="cargandoAsientos[mov.asiento_id]" class="row items-center q-pa-sm">
+                          <q-spinner size="20px" color="primary" />
+                          <span class="q-ml-sm">Cargando asiento…</span>
+                        </div>
+                        <div v-else-if="detallesAsientos[mov.asiento_id]">
+                          <div class="text-subtitle2 q-mb-xs">
+                            {{ detallesAsientos[mov.asiento_id].asiento.codigo }} ·
+                            {{ detallesAsientos[mov.asiento_id].asiento.concepto }}
+                          </div>
+                          <q-list dense bordered separator class="mayor-asiento-list" :class="$q.dark.isActive ? 'mayor-asiento-list--dark' : ''">
+                            <q-item v-for="linea in detallesAsientos[mov.asiento_id].detalles" :key="linea.id">
+                              <q-item-section>
+                                <q-item-label>{{ linea.cuenta_codigo }} · {{ linea.cuenta_nombre }}</q-item-label>
+                                <q-item-label v-if="linea.descripcion" caption>{{ linea.descripcion }}</q-item-label>
+                              </q-item-section>
+                              <q-item-section side>
+                                <span v-if="Number(linea.debe) > 0">Debe {{ fmt(linea.debe) }}</span>
+                                <span v-else>Haber {{ fmt(linea.haber) }}</span>
+                              </q-item-section>
+                            </q-item>
+                          </q-list>
+                          <div class="row q-gutter-sm q-mt-xs">
+                            <q-chip color="blue-1">Debe: {{ fmt(detallesAsientos[mov.asiento_id].total_debe) }}</q-chip>
+                            <q-chip color="orange-1">Haber: {{ fmt(detallesAsientos[mov.asiento_id].total_haber) }}</q-chip>
+                          </div>
+                        </div>
+                        </div>
+                      </td>
+                    </tr>
+                  </template>
                   <tr v-if="!detalles[props.row.codigo].movimientos.length">
                     <td colspan="7" class="text-center text-grey">Sin movimientos para esta cuenta en el período</td>
                   </tr>
@@ -146,6 +192,9 @@ const detalles = ref({})
 const cuentasAbiertas = ref({})
 const cargandoDetalles = ref({})
 const cargandoMas = ref({})
+const asientosAbiertos = ref({})
+const detallesAsientos = ref({})
+const cargandoAsientos = ref({})
 const periodos = ref([])
 const filtroPeriodo = ref(null)
 const filtroMes = ref(null)
@@ -197,9 +246,31 @@ const columnas = [
 
 const fmt = value => Number(value || 0).toFixed(2)
 
+const claveAsiento = (cuenta, id) => `${cuenta}:${id}`
+
+async function alternarAsiento(cuenta, id) {
+  const clave = claveAsiento(cuenta, id)
+  if (asientosAbiertos.value[clave]) {
+    asientosAbiertos.value = { ...asientosAbiertos.value, [clave]: false }
+    return
+  }
+  asientosAbiertos.value = { ...asientosAbiertos.value, [clave]: true }
+  if (detallesAsientos.value[id]) return
+  cargandoAsientos.value = { ...cargandoAsientos.value, [id]: true }
+  try {
+    const detalle = await reportesService.detalleAsiento(id)
+    detallesAsientos.value = { ...detallesAsientos.value, [id]: detalle }
+  } catch (e) {
+    asientosAbiertos.value = { ...asientosAbiertos.value, [clave]: false }
+    error.value = `No se pudo abrir el asiento. (${e.message})`
+  } finally {
+    cargandoAsientos.value = { ...cargandoAsientos.value, [id]: false }
+  }
+}
+
 const columnasDetalleExportacion = [
   { label: 'Código', field: 'codigo' }, { label: 'Cuenta', field: 'cuenta' },
-  { label: 'Fecha', field: 'fecha' }, { label: 'Folio', field: 'folio' },
+  { label: 'Fecha', field: 'fecha' }, { label: 'N.º de asiento', field: 'folio' },
   { label: 'Concepto', field: 'concepto' }, { label: 'Tipo', field: 'tipo' },
   { label: 'Debe', field: 'debe' }, { label: 'Haber', field: 'haber' },
   { label: 'Saldo acumulado', field: 'saldo_acumulado' }, { label: 'Detalle', field: 'descripcion' }
@@ -335,3 +406,34 @@ function volverPeriodos() {
   total.value = 0
 }
 </script>
+
+<style scoped>
+.mayor-asiento-detalle {
+  border-radius: 6px;
+}
+
+.mayor-asiento-detalle--light {
+  background: #f1f5f4;
+  color: #172b24;
+}
+
+.mayor-asiento-detalle--dark {
+  background: #10251b;
+  color: #e1eee5;
+  border: 1px solid #315440;
+}
+
+.mayor-asiento-list--dark,
+.mayor-asiento-detalle--dark :deep(.q-item) {
+  background: #10251b;
+  color: #e1eee5;
+}
+
+.mayor-asiento-detalle--dark :deep(.q-item__label) {
+  color: #e1eee5;
+}
+
+.mayor-asiento-detalle--dark :deep(.q-item__label--caption) {
+  color: #b4c9ba !important;
+}
+</style>

@@ -43,7 +43,7 @@ class ProyectoIn(BaseModel):
     codigo: Optional[str] = Field(None, max_length=20)
     nombre: str = Field(..., min_length=3, max_length=160)
     descripcion: Optional[str] = Field(None, max_length=2000)
-    tipo: Literal["CCTV", "DESARROLLO", "HOSTING", "SOPORTE", "LICENCIAS", "EQUIPO", "OTRO"] = "OTRO"
+    tipo: Literal["CCTV", "DESARROLLO", "CAPACITACION", "HOSTING", "SOPORTE", "LICENCIAS", "EQUIPO", "OTRO"] = "OTRO"
     cliente_id: Optional[int] = Field(None, gt=0)
     fecha_inicio: Optional[date] = None
     fecha_fin: Optional[date] = None
@@ -77,7 +77,7 @@ class ProyectoUpdate(BaseModel):
     codigo: Optional[str] = Field(None, max_length=20)
     nombre: str = Field(..., min_length=3, max_length=160)
     descripcion: Optional[str] = Field(None, max_length=2000)
-    tipo: Literal["CCTV", "DESARROLLO", "HOSTING", "SOPORTE", "LICENCIAS", "EQUIPO", "OTRO"]
+    tipo: Literal["CCTV", "DESARROLLO", "CAPACITACION", "HOSTING", "SOPORTE", "LICENCIAS", "EQUIPO", "OTRO"]
     cliente_id: Optional[int] = Field(None, gt=0)
     fecha_inicio: Optional[date] = None
     fecha_fin: Optional[date] = None

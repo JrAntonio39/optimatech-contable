@@ -59,7 +59,7 @@ def listar_asientos(
     hasta: date = Query(None),
 ):
     query = """
-        SELECT a.id, a.codigo, a.fecha, a.concepto, a.tipo, a.periodo_id,
+        SELECT a.id, a.codigo, a.fecha, a.concepto, a.tipo, a.periodo_id, a.reverso_de_id,
                p.anio AS periodo_anio, p.estado AS periodo_estado, a.sucursal_id, a.estado,
                COALESCE(SUM(d.debe),0) AS total_debe, COALESCE(SUM(d.haber),0) AS total_haber
         FROM asiento a
@@ -454,6 +454,11 @@ def anular_asiento(
         raise HTTPException(404, "Asiento no encontrado")
     if original["estado"] != "VIGENTE":
         raise HTTPException(409, "Solo se pueden anular asientos vigentes")
+    if original["reverso_de_id"] is not None:
+        raise HTTPException(
+            409,
+            "No se puede anular una reversión. Si necesitas corregirla, registra un asiento de ajuste.",
+        )
     periodo = resolver_periodo_fecha(db, data.fecha_reversion, data.periodo_id)
     periodo_id = periodo["id"]
 
